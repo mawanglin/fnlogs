@@ -495,16 +495,7 @@ async function refreshDeviceOptions() {
   const s1 = $('#liveHost'), s2 = $('#sHost');
   if (s1) { const v1 = s1.value; s1.innerHTML = opts; s1.value = v1; }
   if (s2) { const v2 = s2.value; s2.innerHTML = opts; s2.value = v2; }
-  if (combos.repDevice) combos.repDevice.setItems(all, combos.repDevice.values());
   if (combos.repScope) combos.repScope.setItems([{ value: '', label: '全部设备（不限制）' }].concat(all), combos.repScope.values());
-  updateRepDeviceBtn();
-}
-
-function updateRepDeviceBtn() {
-  const btn = $('#repDeviceBtn');
-  if (!btn) return;
-  const n = combos.repDevice ? combos.repDevice.values().filter(Boolean).length : 0;
-  btn.textContent = n > 1 ? `设备 AI 报告（${n} 台）` : '设备 AI 报告';
 }
 
 function devByKey(key) {
@@ -2635,37 +2626,8 @@ function bindEvents() {
   });
 
   // 报告
-  const repCombo = initCombo('repDeviceCombo', updateRepDeviceBtn);
-  if (repCombo) combos.repDevice = repCombo;
   const scopeCombo = initCombo('repScopeCombo');
   if (scopeCombo) combos.repScope = scopeCombo;
-  $('#repDeviceBtn').onclick = async () => {
-    const devs = combos.repDevice ? combos.repDevice.values().filter(Boolean) : [];
-    if (!devs.length) { toast('请先从下拉框选择设备（可多选）', true); return; }
-    const btn = $('#repDeviceBtn');
-    btn.disabled = true;
-    let ok = 0, last = null, failMsg = '';
-    try {
-      for (let i = 0; i < devs.length; i++) {
-        btn.textContent = devs.length > 1 ? `生成中 ${i + 1}/${devs.length}…` : '生成中…';
-        try {
-          const r = await api('reports', { action: 'generate', kind: 'device', dev: devs[i] });
-          ok++;
-          last = r.report;
-        } catch (e) { failMsg = e.message; }
-      }
-      if (ok) {
-        toast(devs.length > 1 ? `已生成 ${ok}/${devs.length} 份设备报告` : '已生成：' + last.title, !!failMsg);
-        loadReports();
-        if (last && last.id) openReport(last.id);
-      } else {
-        toast('生成失败：' + (failMsg || '未知错误'), true);
-      }
-    } finally {
-      btn.disabled = false;
-      updateRepDeviceBtn();
-    }
-  };
   $('#repDaily').onclick = () => openReportDialog('daily');
   $('#repWeekly').onclick = () => openReportDialog('weekly');
   $('#repAlerts').onclick = () => openReportDialog('alert');
