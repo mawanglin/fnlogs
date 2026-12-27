@@ -25,9 +25,10 @@ type App struct {
 	store *Store
 	hub   *Hub
 	ing   *Ingestor
-	fnSys *FnSyslogSyncer
-	webV6 *webIPv6
-	alert *AlertEngine
+	fnSys    *FnSyslogSyncer
+	webV6    *webIPv6
+	webDirect *webDirect
+	alert    *AlertEngine
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -81,6 +82,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /api/ai/usage", a.handleAIUsage)
 	mux.HandleFunc("POST /api/ai/usage", a.handleAIUsageAction)
 	mux.HandleFunc("POST /api/ai/analyze", a.handleAIAnalyze)
+	mux.HandleFunc("POST /api/ai/chat", a.handleAIChat)
 	mux.HandleFunc("GET /api/reports", a.handleReports)
 	mux.HandleFunc("POST /api/reports", a.handleReportAction)
 	mux.HandleFunc("GET /api/ingest", a.ing.HandleHTTPIngest)
@@ -152,6 +154,14 @@ func (a *App) withAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfg := getCfg()
 		if !viaGatewayConn(r) {
+			if !webDirectOn(cfg) {
+				if isAPIPath(r.URL.Path) {
+					fail(w, http.StatusServiceUnavailable, "直连网址访问已关闭，请通过飞牛桌面统一网关访问")
+				} else {
+					http.Error(w, "直连网址访问已关闭，请通过飞牛桌面统一网关访问", http.StatusServiceUnavailable)
+				}
+				return
+			}
 			if !isIngestPath(r.URL.Path) && !directAuthorized(r, cfg) {
 				w.Header().Set("WWW-Authenticate", `Basic realm="fnlogs", charset="UTF-8"`)
 				if isAPIPath(r.URL.Path) {
@@ -1296,8 +1306,15 @@ func (a *App) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.ing.Apply(getCfg())
+	cur := getCfg()
+	if a.webDirect != nil {
+		if err := a.webDirect.Apply(webDirectOn(cur)); err != nil {
+			fail(w, http.StatusInternalServerError, "直连网址访问切换失败："+err.Error())
+			return
+		}
+	}
 	if a.webV6 != nil {
-		a.webV6.Apply(getCfg().ListenIPv6)
+		a.webV6.Apply(webDirectOn(cur) && cur.ListenIPv6)
 	}
 	writeJSON(w, map[string]any{"ok": true, "status": a.ing.Status()})
 }
@@ -1313,6 +1330,9 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"db_path":   dbPath(),
 		"sys_arch":  archName(),
 		"direct_auth_auto": getCfg().WebPassAuto,
+		"web_direct": webDirectOn(getCfg()),
+		"ai_ready":   aiOn(getCfg()) && aiConfigured(getCfg()),
+		"ai_model":   getCfg().AIModel,
 	})
 }
 

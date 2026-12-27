@@ -19,6 +19,9 @@ const state = {
   overviewTimer: null,
   ingTab: 'openwrt',
   clearAIKey: false,
+  aiReady: false,
+  aiModel: '',
+  aiChat: null,
 };
 
 const SEV = ['紧急', '警报', '严重', '错误', '警告', '通知', '信息', '调试'];
@@ -116,7 +119,11 @@ function showView(v) {
   $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
   $$('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
   const [t, sub] = TITLES[v] || ['', ''];
-  $('#pageTitle').textContent = t;
+  const titleEl = $('#pageTitle');
+  titleEl.textContent = t;
+  titleEl.classList.remove('title-swap');
+  void titleEl.offsetWidth;
+  titleEl.classList.add('title-swap');
   $('#pageSub').textContent = sub;
 
   clearInterval(state.overviewTimer);
@@ -488,7 +495,21 @@ async function doSearch(reset) {
         if (old) { old.remove(); row.classList.remove('open'); return; }
         const raw = document.createElement('div');
         raw.className = 'raw';
-        raw.textContent = `时间：${new Date(e.ts).toLocaleString('zh-CN')}\n主机：${e.host || '—'}    IP：${e.ip || '—'}\n程序：${e.app || '—'}\n级别：${SEV[e.severity] || e.severity}    设施：${FAC[e.facility] || e.facility}    通道：${e.proto || '—'}\n\n${e.msg}${e.raw ? '\n\n原始报文：\n' + e.raw : ''}`;
+        const rawText = document.createElement('div');
+        rawText.className = 'raw-text';
+        rawText.textContent = `时间：${new Date(e.ts).toLocaleString('zh-CN')}\n主机：${e.host || '—'}    IP：${e.ip || '—'}\n程序：${e.app || '—'}\n级别：${SEV[e.severity] || e.severity}    设施：${FAC[e.facility] || e.facility}    通道：${e.proto || '—'}\n\n${e.msg}${e.raw ? '\n\n原始报文：\n' + e.raw : ''}`;
+        const rawActs = document.createElement('div');
+        rawActs.className = 'raw-actions';
+        const ask = document.createElement('button');
+        ask.type = 'button';
+        ask.className = 'btn ghost sm';
+        ask.textContent = '问 AI 这条日志';
+        ask.onclick = ev2 => {
+          ev2.stopPropagation();
+          openAIChat({ logs: [e], question: '请分析这条日志报错的原因，并给出排查与处理建议。' });
+        };
+        rawActs.appendChild(ask);
+        raw.append(rawText, rawActs);
         row.appendChild(raw);
         row.classList.add('open');
       });
@@ -524,6 +545,7 @@ async function loadDevices() {
         <td style="white-space:nowrap">
           <button class="btn ghost sm" data-act="alias" data-key="${esc(x.key || x.host)}">别名</button>
           <button class="btn ghost sm" data-act="logs" data-key="${esc(x.key || x.host)}">查看</button>
+          <button class="btn ghost sm ai-mini" data-act="ai" data-key="${esc(x.key || x.host)}" title="问 AI 分析这台设备的报错">问 AI</button>
           <button class="btn ghost sm" data-act="download" data-key="${esc(x.key || x.host)}">下载</button>
           <button class="btn ghost sm" data-act="mute" data-key="${esc(x.key || x.host)}" data-muted="${x.muted ? 1 : 0}">${x.muted ? '取消静音' : '静音'}</button>
           <button class="btn danger sm" data-act="del" data-key="${esc(x.key || x.host)}">删除</button>
@@ -543,6 +565,8 @@ async function loadDevices() {
         $('#rangeSeg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.range === '24h'));
         state.range = '24h';
         doSearch(true);
+      } else if (btn.dataset.act === 'ai') {
+        openAIChat({ device: dev.key || dev.host });
       } else if (btn.dataset.act === 'download') {
         openDownload({
           title: '下载日志',
@@ -735,7 +759,10 @@ function openRuleModal(rule) {
   };
 }
 
-function closeModal() { $('#mask').classList.remove('show'); $('#modal').classList.remove('wide'); }
+function closeModal() {
+  $('#mask').classList.remove('show', 'chat');
+  $('#modal').className = 'modal';
+}
 
 /* ---------------- 告警列表（含 AI 建议） ---------------- */
 
@@ -1109,6 +1136,9 @@ async function loadConfig() {
     $('#cfHTTP').checked = !!c.http_ingest;
     $('#cfAnon').checked = !!c.anon_ingest;
     $('#cfIPv6').checked = !!c.listen_ipv6;
+    if ($('#cfWebDirect')) $('#cfWebDirect').checked = c.web_direct_enable !== false;
+    state.aiReady = c.ai_enable !== false && !!((c.ai_base_url || '').trim() && (c.ai_model || '').trim());
+    state.aiModel = c.ai_model || '';
     const sec = r.secrets || {};
     $('#cfToken').value = sec.ingest_token_masked || '';
     $('#cfToken').readOnly = true;
@@ -1366,6 +1396,7 @@ async function saveConfig() {
     smtp_from: $('#cfSMTPFrom').value.trim(),
     fn_syslog_sync: $('#cfFnSys').checked,
     fn_syslog_path: $('#cfFnSysPath').value.trim(),
+    web_direct_enable: $('#cfWebDirect') ? $('#cfWebDirect').checked : true,
     archive_enable: $('#cfArchEnable').checked,
     archive_after_mb: Number($('#cfArchMB').value) || 0,
     archive_after_days: Number($('#cfArchDays').value) || 0,
@@ -1392,8 +1423,14 @@ async function saveConfig() {
     toast(bad.length ? '已保存，但部分通道未启动：' + bad.map(([k, v]) => k + ' ' + v).join('；') : '设置已保存并生效');
     // 直连账密变更后浏览器缓存的旧 Basic 凭据会失效，刷新页面重新走认证（网关访问则无影响）
     const userNow = ($('#cfUser').value || '').trim() || 'admin';
+    const directNow = $('#cfWebDirect') ? $('#cfWebDirect').checked : true;
+    const directWas = state.cfg ? (state.cfg.web_direct_enable !== false) : true;
     const credsChanged = !!$('#cfPass').value.trim() || state.clearWebPass === true || userNow !== ((state.cfg && state.cfg.web_user) || 'admin');
-    if (credsChanged) { setTimeout(() => location.reload(), 800); return; }
+    if (directNow !== directWas && !directNow) {
+      setTimeout(() => location.reload(), 900);
+      return;
+    }
+    if (credsChanged || directNow !== directWas) { setTimeout(() => location.reload(), 800); return; }
     loadConfig();
   } catch (e) { toast('保存失败：' + e.message, true); }
 }
@@ -1539,6 +1576,7 @@ function bindEvents() {
   $('#themeBtn').onclick = () =>
     applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
   $('#refreshBtn').onclick = () => showView(state.view);
+  if ($('#aiAskBtn')) $('#aiAskBtn').onclick = () => openAIChat();
 
   $('#rangeSeg').onclick = ev => {
     const b = ev.target.closest('button[data-range]');
@@ -1783,6 +1821,348 @@ async function maintenance(action) {
   } catch (e) { toast('操作失败：' + e.message, true); }
 }
 
+/* ---------------- 问 AI：日志排错对话 ---------------- */
+const AI_CHAT_MAX_LOGS = 10;
+const AI_CHAT_WELCOME = '我是日志排错助手。可以问我某台设备为什么报错；在左侧**勾选对应日志**加入对话后，我会结合日志内容分析原因并给出排查建议。';
+
+function chatNormLog(l) {
+  return {
+    id: Number(l.id),
+    ts: Number(l.ts || 0),
+    host: l.host || '',
+    ip: l.ip || '',
+    app: l.app || '',
+    severity: Number(l.severity == null ? 6 : l.severity),
+    msg: l.msg || '',
+  };
+}
+
+function chatLogChipLabel(l) {
+  const dev = l.host || l.ip || '未知设备';
+  return `${fmtTime(l.ts)} ${dev}${l.app ? ' · ' + l.app : ''}`;
+}
+
+function chatDeviceOptions(selected) {
+  const opts = ['<option value="">全部设备</option>'];
+  for (const d of (state.devices || [])) {
+    const key = d.key || d.host;
+    const base = d.alias ? `${d.alias} (${d.host || d.ip})` : (d.host || d.ip);
+    const label = d.ip && d.host !== d.ip ? `${base} · ${d.ip}` : base;
+    opts.push(`<option value="${esc(key)}"${key === selected ? ' selected' : ''}>${esc(label)}</option>`);
+  }
+  return opts.join('');
+}
+
+async function openAIChat(opts = {}) {
+  if (state.aiChat && state.aiChat.loading) { toast('AI 正在回复中，请稍候…', true); return; }
+  if (!state.devices.length) { try { await refreshDeviceOptions(); } catch (e) { /* ignore */ } }
+  const attached = [];
+  for (const raw of (opts.logs || [])) {
+    const l = chatNormLog(raw);
+    if (l.id && !attached.some(x => x.id === l.id)) attached.push(l);
+  }
+  state.aiChat = {
+    attached: attached.slice(0, AI_CHAT_MAX_LOGS),
+    history: [],
+    loading: false,
+    picker: [],
+    device: opts.device || '',
+    sev: '0,1,2,3',
+    q: '',
+    range: '24h',
+    prefill: opts.question || '',
+    pickerLoading: true,
+    pickerError: '',
+  };
+  const modelHint = state.aiReady
+    ? `模型：${esc(state.aiModel || '已配置')} · 可勾选日志一起分析`
+    : '尚未配置 AI 模型 · 请到「设置 → AI 分析 与 报告」配置';
+  const modal = $('#modal');
+  modal.className = 'modal ai-modal';
+  modal.innerHTML = `
+    <div class="ai-head">
+      <div class="ai-head-title">
+        <div class="ai-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3a7 7 0 0 0-4.2 12.6c.5.4.7 1 .7 1.6v.3h7v-.3c0-.6.2-1.2.7-1.6A7 7 0 0 0 12 3Z" stroke-linejoin="round"/><path d="M9.6 20h4.8M10.5 22h3" stroke-linecap="round"/><path d="M9.7 10.2c.2-1 1.1-1.7 2.1-1.7 1.3 0 2.2.8 2.2 1.9 0 1-.6 1.5-1.3 2-.5.3-.7.6-.7 1.2" stroke-linecap="round"/></svg></div>
+        <div>
+          <h3>问 AI · 日志排错助手</h3>
+          <div class="sub" id="aiSub">${modelHint}</div>
+        </div>
+      </div>
+      <div class="ai-head-actions">
+        <button class="btn ghost sm" id="aiNewChat" type="button" title="清空当前对话（保留已选日志）">新对话</button>
+        <button class="ai-close" id="aiCloseBtn" type="button" aria-label="关闭">×</button>
+      </div>
+    </div>
+    <div class="ai-body">
+      <aside class="ai-side">
+        <div class="ai-side-head"><b>选择日志</b><span class="hint">勾选加入对话，最多 ${AI_CHAT_MAX_LOGS} 条</span></div>
+        <div class="ai-filters">
+          <select id="aiPickDev" title="按设备筛选">${chatDeviceOptions(state.aiChat.device)}</select>
+          <select id="aiPickSev" title="按级别筛选">
+            <option value="0,1,2,3">错误及以上</option>
+            <option value="0,1,2,3,4">警告及以上</option>
+            <option value="">全部级别</option>
+            <option value="3">仅错误</option>
+          </select>
+          <div class="ai-qrow">
+            <input type="text" id="aiPickQ" placeholder="筛选关键词…" autocomplete="off">
+            <button class="btn ghost sm" id="aiPickRefresh" type="button">刷新</button>
+          </div>
+        </div>
+        <div class="ai-log-list" id="aiLogList"></div>
+      </aside>
+      <section class="ai-chat">
+        <div class="ai-attached" id="aiAttached"></div>
+        <div class="ai-msgs" id="aiMsgs"></div>
+        <div class="ai-composer">
+          <textarea id="aiInput" rows="2" placeholder="描述设备报错现象，或直接提问…（Enter 发送，Shift+Enter 换行）"></textarea>
+          <button class="btn ai-send" id="aiSend" type="button">发送</button>
+        </div>
+      </section>
+    </div>`;
+  $('#mask').classList.add('show', 'chat');
+  bindAIChatEvents();
+  renderChatAll();
+  loadChatLogs();
+  if (state.aiChat.prefill) $('#aiInput').value = state.aiChat.prefill;
+  setTimeout(() => {
+    const inp = $('#aiInput');
+    if (inp) { inp.focus(); if (state.aiChat && state.aiChat.prefill) { inp.setSelectionRange(inp.value.length, inp.value.length); } autoGrowChatInput(); }
+  }, 60);
+}
+
+function bindAIChatEvents() {
+  const c = state.aiChat;
+  if (!c) return;
+  const qIf = (id, ev, fn) => { const el = $('#' + id); if (el) el.addEventListener(ev, fn); };
+  qIf('aiCloseBtn', 'click', () => closeModal());
+  qIf('aiNewChat', 'click', () => {
+    if (c.loading) { toast('AI 正在回复中，请稍候…', true); return; }
+    c.history = [];
+    renderChatMessages();
+    toast('已开始新对话（已选日志保留）');
+    if ($('#aiInput')) $('#aiInput').focus();
+  });
+  qIf('aiPickDev', 'change', ev => { c.device = ev.target.value; loadChatLogs(); });
+  qIf('aiPickSev', 'change', ev => { c.sev = ev.target.value; loadChatLogs(); });
+  qIf('aiPickRefresh', 'click', () => { c.q = ($('#aiPickQ') || {}).value || ''; loadChatLogs(); });
+  qIf('aiPickQ', 'keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); c.q = ev.target.value; loadChatLogs(); } });
+  qIf('aiLogList', 'change', ev => {
+    const cb = ev.target.closest('input[data-ai-pick]');
+    if (!cb) return;
+    const id = Number(cb.dataset.aiPick);
+    const log = c.picker.find(x => x.id === id);
+    if (log) toggleChatLog(log, cb.checked);
+  });
+  qIf('aiAttached', 'click', ev => {
+    const b = ev.target.closest('[data-ai-unattach]');
+    if (!b) return;
+    removeChatLog(Number(b.dataset.aiUnattach));
+  });
+  qIf('aiMsgs', 'click', ev => {
+    if (!ev.target.closest('#aiGoSettings')) return;
+    closeModal();
+    showView('settings');
+    setTimeout(() => {
+      const card = Array.from(document.querySelectorAll('#view-settings .card')).find(x => {
+        const h = x.querySelector('h3');
+        return h && h.textContent.includes('AI 分析');
+      });
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 350);
+  });
+  qIf('aiSend', 'click', sendAIChat);
+  const inp = $('#aiInput');
+  if (inp) {
+    inp.addEventListener('input', () => { autoGrowChatInput(); updateChatSending(); });
+    inp.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+        ev.preventDefault();
+        sendAIChat();
+      }
+    });
+  }
+  updateChatSending();
+}
+
+function autoGrowChatInput() {
+  const el = $('#aiInput');
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 120) + 'px';
+}
+
+function updateChatSending() {
+  const c = state.aiChat;
+  const btn = $('#aiSend');
+  if (!btn || !c) return;
+  btn.disabled = !!c.loading;
+  btn.textContent = c.loading ? '思考中…' : '发送';
+}
+
+async function loadChatLogs() {
+  const c = state.aiChat;
+  if (!c) return;
+  c.pickerLoading = true;
+  c.pickerError = '';
+  renderChatLogs();
+  const p = new URLSearchParams();
+  p.set('range', c.range || '24h');
+  p.set('limit', '80');
+  if (c.device) p.set('dev', c.device);
+  if (c.sev) p.set('sev', c.sev);
+  const q = (c.q || '').trim();
+  if (q) p.set('q', q);
+  try {
+    const r = await api('logs?' + p.toString());
+    if (state.aiChat !== c) return;
+    c.picker = (r.logs || []).map(chatNormLog).filter(x => x.id);
+  } catch (e) {
+    if (state.aiChat !== c) return;
+    c.pickerError = e.message;
+    c.picker = [];
+  }
+  c.pickerLoading = false;
+  renderChatLogs();
+}
+
+function toggleChatLog(log, on) {
+  const c = state.aiChat;
+  if (!c) return;
+  if (on) {
+    if (c.attached.some(x => x.id === log.id)) return;
+    if (c.attached.length >= AI_CHAT_MAX_LOGS) {
+      toast(`最多加入 ${AI_CHAT_MAX_LOGS} 条日志，请先移除部分已选日志`, true);
+      renderChatLogs();
+      return;
+    }
+    c.attached.push(log);
+  } else {
+    c.attached = c.attached.filter(x => x.id !== log.id);
+  }
+  renderChatAttached();
+  renderChatLogs();
+  updateChatSending();
+}
+
+function removeChatLog(id) {
+  const c = state.aiChat;
+  if (!c) return;
+  c.attached = c.attached.filter(x => x.id !== id);
+  renderChatAttached();
+  renderChatLogs();
+  updateChatSending();
+}
+
+function renderChatAll() {
+  renderChatAttached();
+  renderChatLogs();
+  renderChatMessages();
+  updateChatSending();
+}
+
+function renderChatLogs() {
+  const c = state.aiChat;
+  const box = $('#aiLogList');
+  if (!c || !box) return;
+  if (c.pickerLoading) {
+    box.innerHTML = '<div class="empty">正在读取日志…</div>';
+    return;
+  }
+  if (c.pickerError) {
+    box.innerHTML = `<div class="empty">读取日志失败：${esc(c.pickerError)}</div>`;
+    return;
+  }
+  if (!c.picker.length) {
+    box.innerHTML = '<div class="empty">当前筛选条件下没有日志<br>可切换级别 / 设备或清空关键词</div>';
+    return;
+  }
+  box.innerHTML = c.picker.map(l => {
+    const on = c.attached.some(x => x.id === l.id);
+    const dev = l.host || l.ip || '未知设备';
+    return `<label class="ai-log-item${on ? ' on' : ''}">
+      <input type="checkbox" data-ai-pick="${l.id}"${on ? ' checked' : ''}>
+      <div class="ai-log-main">
+        <div class="ai-log-top">${sevBadge(l.severity)}<span class="ai-log-host">${esc(dev)}</span><span class="ai-log-time">${fmtTime(l.ts, true)}</span></div>
+        <div class="ai-log-msg" title="${esc(l.msg)}">${l.app ? `<b>[${esc(l.app)}]</b> ` : ''}${esc(l.msg)}</div>
+      </div>
+    </label>`;
+  }).join('');
+}
+
+function renderChatAttached() {
+  const c = state.aiChat;
+  const box = $('#aiAttached');
+  if (!c || !box) return;
+  if (!c.attached.length) {
+    box.innerHTML = `<span class="ai-att-empty">尚未选择日志：可在左侧勾选报错日志加入对话（可选，最多 ${AI_CHAT_MAX_LOGS} 条）</span>`;
+    return;
+  }
+  box.innerHTML = `<span class="ai-att-label">已加入对话 ${c.attached.length}/${AI_CHAT_MAX_LOGS}</span>` + c.attached.map(l =>
+    `<span class="ai-chip" title="${esc(l.msg)}"><span>${esc(chatLogChipLabel(l))}</span><button type="button" data-ai-unattach="${l.id}" title="移出对话">×</button></span>`).join('');
+}
+
+function renderChatMessages() {
+  const c = state.aiChat;
+  const box = $('#aiMsgs');
+  if (!c || !box) return;
+  let html = `<div class="ai-msg assistant"><div class="ai-avatar">AI</div><div class="ai-bubble md">${mdToHtml(AI_CHAT_WELCOME)}${state.aiReady ? '' : '<div class="ai-warn">当前未配置或未启用 AI 模型，请先到设置里配置。<button class="btn ghost sm" id="aiGoSettings" type="button">去设置</button></div>'}</div></div>`;
+  for (const m of c.history) {
+    if (m.role === 'user') {
+      const att = (m.attach || []).map(l =>
+        `<span class="ai-mini-chip" title="${esc(l.msg)}">${esc(chatLogChipLabel(l))}</span>`).join('');
+      html += `<div class="ai-msg user"><div class="ai-bubble">${esc(m.content)}${att ? `<div class="ai-msg-logs">${att}</div>` : ''}</div></div>`;
+    } else if (m.role === 'assistant') {
+      html += `<div class="ai-msg assistant${m.error ? ' err' : ''}"><div class="ai-avatar">AI</div><div class="ai-bubble md">${mdToHtml(m.content)}</div></div>`;
+    }
+  }
+  if (c.loading) {
+    html += `<div class="ai-msg assistant"><div class="ai-avatar">AI</div><div class="ai-bubble"><span class="ai-typing"><i></i><i></i><i></i></span> 正在结合日志分析…</div></div>`;
+  }
+  box.innerHTML = html;
+  box.scrollTop = box.scrollHeight;
+}
+
+async function sendAIChat() {
+  const c = state.aiChat;
+  if (!c || c.loading) return;
+  if (!state.aiReady) {
+    toast('请先在「设置 → AI 分析 与 报告」配置并启用 AI 模型', true);
+    return;
+  }
+  const inp = $('#aiInput');
+  const text = ((inp && inp.value) || '').trim();
+  if (!text && !c.attached.length) {
+    toast('请输入问题，或先在左侧勾选对应日志', true);
+    if (inp) inp.focus();
+    return;
+  }
+  const question = text || '请分析我选中的这些日志，说明可能是什么原因并给出排查与处理建议。';
+  const logIds = c.attached.map(x => x.id);
+  c.history.push({ role: 'user', content: question, attach: c.attached.map(x => ({ ...x })) });
+  if (inp) { inp.value = ''; autoGrowChatInput(); }
+  c.loading = true;
+  renderChatMessages();
+  updateChatSending();
+  const history = c.history.slice(0, -1).map(m => ({ role: m.role, content: m.content }));
+  try {
+    const r = await api('ai/chat', { message: question, log_ids: logIds, history });
+    if (state.aiChat !== c) return;
+    c.history.push({ role: 'assistant', content: r.reply || '（模型没有返回内容）' });
+  } catch (e) {
+    if (state.aiChat !== c) return;
+    c.history.push({ role: 'assistant', content: '**请求失败：** ' + e.message, error: true });
+  } finally {
+    if (state.aiChat === c) {
+      c.loading = false;
+      updateChatSending();
+      renderChatMessages();
+      const box = $('#aiInput');
+      if (box) box.focus();
+    }
+  }
+}
+
 (async function init() {
   initTheme();
   bindEvents();
@@ -1800,6 +2180,9 @@ async function maintenance(action) {
       p.querySelector('span').textContent = `运行中 · v${st.version}`;
     }
     $('#sideRate').textContent = (st.stats && st.stats.rate ? st.stats.rate.toFixed(1) : '0');
+    state.aiReady = !!st.ai_ready;
+    state.aiModel = st.ai_model || '';
+    if ($('#aiAskBtn')) $('#aiAskBtn').title = state.aiReady ? `问 AI：分析设备报错原因（模型 ${state.aiModel || '已配置'}）` : '问 AI：需先在设置 → AI 分析 配置模型';
   } catch (e) {
     $('#healthPill').classList.add('bad');
     $('#healthPill span').textContent = '无法连接服务';

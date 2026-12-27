@@ -87,26 +87,20 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	// 端口直连：局域网设备可以直接打开，也可作为 HTTP 写入端点。
+	// 端口直连：局域网设备可以直接打开，也可作为 HTTP 写入端点；设置页可手动关闭。
 	// 默认只用 tcp4 监听 0.0.0.0，避免 Go 在 Linux 上把 "0.0.0.0" 变成 [::] 双栈监听而暴露公网 IPv6。
 	tcpAddr := net.JoinHostPort(*bind, strconv.Itoa(*port))
 	webNet := "tcp4"
 	if strings.Contains(*bind, ":") {
 		webNet = "tcp6" // 显式指定 IPv6 字面量地址时才按 IPv6 监听
 	}
-	tcpLn, err := net.Listen(webNet, tcpAddr)
-	if err != nil {
+	app.webDirect = &webDirect{srv: srv, network: webNet, addr: tcpAddr}
+	if err := app.webDirect.Apply(webDirectOn(getCfg())); err != nil {
 		log.Fatalf("监听 %s (%s) 失败: %v", tcpAddr, webNet, err)
 	}
-	log.Printf("Web 界面 http://%s", tcpAddr)
-	go func() {
-		if err := srv.Serve(tcpLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("HTTP 服务退出: %v", err)
-		}
-	}()
-	// 可选的 IPv6 Web 监听：仅在用户主动开启 listen_ipv6 时额外监听 [::]:port（默认关闭）
+	// 可选的 IPv6 Web 监听：仅在直连开启且用户主动开启 listen_ipv6 时额外监听 [::]:port（默认关闭）
 	app.webV6.srv = srv
-	app.webV6.Apply(getCfg().ListenIPv6)
+	app.webV6.Apply(webDirectOn(getCfg()) && getCfg().ListenIPv6)
 
 	// 统一网关：飞牛桌面是 HTTPS，iframe 直连 http 端口会被混合内容策略拦掉
 	if *socket != "" {
@@ -143,6 +137,47 @@ func main() {
 		log.Printf("关闭数据库: %v", err)
 	}
 	log.Printf("已退出")
+}
+
+// webDirect 管理直连 Web 监听（默认 0.0.0.0:8622）：设置页可手动开关，
+// 关闭后只保留统一网关 Unix Socket 入口；重新开启可从原端口重新 Serve。
+type webDirect struct {
+	mu      sync.Mutex
+	srv     *http.Server
+	network string
+	addr    string
+	ln      net.Listener
+	on      bool
+}
+
+func (w *webDirect) Apply(on bool) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if on == w.on {
+		return nil
+	}
+	if !on {
+		if w.ln != nil {
+			_ = w.ln.Close()
+			w.ln = nil
+		}
+		w.on = false
+		log.Printf("直连网址访问已关闭（仅保留飞牛桌面统一网关入口）")
+		return nil
+	}
+	ln, err := net.Listen(w.network, w.addr)
+	if err != nil {
+		return err
+	}
+	w.ln = ln
+	w.on = true
+	log.Printf("直连网址访问已开启：http://%s", w.addr)
+	go func(l net.Listener) {
+		if err := w.srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			log.Printf("HTTP 服务退出: %v", err)
+		}
+	}(ln)
+	return nil
 }
 
 // webIPv6 管理可选的 IPv6 Web 监听：默认不创建任何 IPv6 socket；

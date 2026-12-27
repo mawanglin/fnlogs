@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.7.6"
+const appVersion = "1.7.7"
 
 // Config 持久化在 TRIM_PKGETC/config.json，修改后立即生效（监听端口会热重建）。
 type Config struct {
@@ -35,6 +35,10 @@ type Config struct {
 	// IPv6 监听：默认关闭，Web 端口与 syslog 端口默认只监听 IPv4（0.0.0.0）。
 	// 开启后额外监听 [::]（TCP6）或双栈（UDP/TCP），公网 IPv6 环境下会直接暴露这些端口。
 	ListenIPv6 bool `json:"listen_ipv6"`
+
+	// 直连网址访问：默认开启（直连 8622 需账密）。关闭后停止监听直连 Web 端口，
+	// 只保留飞牛桌面统一网关（Unix Socket）入口；HTTP 写入与直连导出也会停用。
+	WebDirectEnable *bool `json:"web_direct_enable,omitempty"`
 
 	// 其它
 	ReverseDNS bool   `json:"reverse_dns"`
@@ -114,8 +118,9 @@ func defaultCfg() Config {
 		ReverseDNS:    false,
 		AutoMerge:     true,
 		MergeWindowMin: 15,
-		WebUser:       "admin",
-		Theme:         "auto",
+		WebUser:        "admin",
+		WebDirectEnable: boolPtr(true),
+		Theme:          "auto",
 		ArchiveDir:    "",
 		AIEnable:      boolPtr(true),
 		AITimeoutSec:   90,
@@ -212,6 +217,11 @@ func aiOn(cfg Config) bool {
 	return cfg.AIEnable == nil || *cfg.AIEnable
 }
 
+// webDirectOn 直连网址访问开关：未配置（老版本配置）按开启处理
+func webDirectOn(cfg Config) bool {
+	return cfg.WebDirectEnable == nil || *cfg.WebDirectEnable
+}
+
 func newToken() string {
 	b := make([]byte, 12)
 	if _, err := rand.Read(b); err != nil {
@@ -303,6 +313,9 @@ func loadCfg() {
 	// 安装/升级向导收集的直连账密（一次性引导文件）优先写入
 	applyDirectAuthBootstrap(&cfg)
 	cfg.WebUser = normalizeWebUser(cfg.WebUser)
+	if cfg.WebDirectEnable == nil {
+		cfg.WebDirectEnable = boolPtr(true)
+	}
 	// 直连端口默认必须登录：老配置没设过直连密码时生成随机密码，并标记为待用户设置
 	if cfg.WebPass == "" {
 		cfg.WebPass = newWebPass()
@@ -347,6 +360,9 @@ func getCfg() Config {
 func setCfg(c Config) error {
 	normalizePorts(&c)
 	c.WebUser = normalizeWebUser(c.WebUser)
+	if c.WebDirectEnable == nil {
+		c.WebDirectEnable = boolPtr(true)
+	}
 	if c.WebPass == "" {
 		c.WebPass = newWebPass()
 		c.WebPassAuto = true
