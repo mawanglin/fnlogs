@@ -1,4 +1,4 @@
-/* fnlogs 前端：原生 JS，无构建步骤，单文件 */
+/* fnlogs 前端：原生 JS，无构建步骤，单文件（Aurora 界面） */
 'use strict';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -19,9 +19,15 @@ const state = {
   overviewTimer: null,
   ingTab: 'openwrt',
   clearAIKey: false,
+  clearWebPass: false,
+  clearSMTPPass: false,
   aiReady: false,
   aiModel: '',
   aiChat: null,
+  alerts: [],
+  openedLogId: null,
+  archFiles: [],
+  archShowAll: false,
 };
 
 const SEV = ['紧急', '警报', '严重', '错误', '警告', '通知', '信息', '调试'];
@@ -35,9 +41,9 @@ const TITLES = {
   live: ['实时日志', '新日志通过事件流实时推送'],
   search: ['搜索', '全文索引 + 结构化筛选'],
   devices: ['设备', '自动发现的上报来源'],
-  rules: ['告警规则', '命中条件后推送到 IM 或邮件'],
-  reports: ['报告', 'AI 分析的日报 / 周报与告警解读'],
-  settings: ['设置', '采集通道、保留策略与接入方式'],
+  rules: ['告警与规则', '命中关键词即推送 · 合并窗口 · 冷却'],
+  reports: ['AI 报告', '按设备逐台分析，结论先行的结构化报告'],
+  settings: ['设置', '采集通道、存储与归档、访问与安全、AI 与通知'],
 };
 
 /* ---------------- 基础工具 ---------------- */
@@ -62,21 +68,43 @@ async function api(path, body, method) {
 function toast(msg, bad) {
   const el = document.createElement('div');
   el.className = 'toast' + (bad ? ' bad' : '');
-  el.textContent = msg;
+  el.innerHTML = `<span class="tick">${bad ? '!' : '✓'}</span><span>${esc(msg)}</span>`;
   $('#toasts').appendChild(el);
-  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; }, 2400);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transform = 'translateY(5px)'; el.style.transition = '.25s'; }, 2400);
   setTimeout(() => el.remove(), 2800);
 }
 
-const fmtInt = n => (n || 0).toLocaleString('zh-CN');
+// 弹窗开关：关闭时先播放淡出动画再隐藏，避免「突然消失」
+function showMaskEl(mask) {
+  if (!mask) return;
+  if (mask._hideTimer) { clearTimeout(mask._hideTimer); mask._hideTimer = null; }
+  mask.classList.remove('closing');
+  mask.classList.add('show');
+}
+function hideMaskEl(mask) {
+  if (!mask || !mask.classList.contains('show') || mask.classList.contains('closing')) return;
+  mask.classList.add('closing');
+  mask._hideTimer = setTimeout(() => {
+    mask._hideTimer = null;
+    mask.classList.remove('show', 'closing');
+  }, 190);
+}
+
+const fmtInt = n => Number(n || 0).toLocaleString('zh-CN');
+const pad = n => String(n).padStart(2, '0');
 function fmtSize(mb) {
   if (!mb && mb !== 0) return '—';
   if (mb < 1) return (mb * 1024).toFixed(0) + ' KB';
   if (mb < 1024) return mb.toFixed(mb < 10 ? 1 : 0) + ' MB';
   return (mb / 1024).toFixed(2) + ' GB';
 }
-const pad = n => String(n).padStart(2, '0');
-function fmtTime(ms, withDate) {
+function fmtCompact(n) {
+  n = Number(n || 0);
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+  return String(n);
+}
+function fmtTime(ms, withDate = true) {
   const d = new Date(ms);
   const hms = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   if (!withDate) return hms;
@@ -85,6 +113,7 @@ function fmtTime(ms, withDate) {
 function fmtRel(ms) {
   if (!ms) return '—';
   const d = Date.now() - ms;
+  if (d < 0) return '刚刚';
   if (d < 60000) return Math.max(1, Math.floor(d / 1000)) + ' 秒前';
   if (d < 3600000) return Math.floor(d / 60000) + ' 分钟前';
   if (d < 86400000) return Math.floor(d / 3600000) + ' 小时前';
@@ -101,30 +130,50 @@ function sevBadge(v) {
 
 /* ---------------- 主题 ---------------- */
 
+const THEME_MOON = '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z" stroke-linejoin="round"/>';
+const THEME_SUN = '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" stroke-linecap="round"/>';
 function applyTheme(t) {
   document.documentElement.dataset.theme = t;
   $('#themeLabel').textContent = t === 'light' ? '浅色' : '深色';
-  localStorage.setItem('fnlogs-theme', t);
+  $('#themeIcon').innerHTML = t === 'light' ? THEME_SUN : THEME_MOON;
+  try { localStorage.setItem('fnlogs-theme', t); } catch (e) { /* ignore */ }
 }
 function initTheme() {
-  const saved = localStorage.getItem('fnlogs-theme');
+  let saved = null;
+  try { saved = localStorage.getItem('fnlogs-theme'); } catch (e) { /* ignore */ }
   const sysDark = !window.matchMedia || !window.matchMedia('(prefers-color-scheme: light)').matches;
   applyTheme(saved || (sysDark ? 'dark' : 'light'));
 }
 
+/* ---------------- 侧栏折叠（桌面端收成图标栏） ---------------- */
+function applySideCollapsed(v) {
+  const app = document.querySelector('.app');
+  if (!app) return;
+  app.classList.toggle('collapsed', !!v);
+  const btn = $('#sideCollapseBtn');
+  if (btn) btn.title = v ? '展开菜单栏' : '折叠菜单栏';
+  try { localStorage.setItem('fnlogs-side-collapsed', v ? '1' : '0'); } catch (e) { /* ignore */ }
+}
+
 /* ---------------- 视图切换 ---------------- */
 
+function openSide() { $('#side').classList.add('open'); $('#sideMask').classList.add('show'); }
+function closeSide() { $('#side').classList.remove('open'); $('#sideMask').classList.remove('show'); }
+
 function showView(v) {
+  if (!TITLES[v]) v = 'overview';
   state.view = v;
-  $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
-  $$('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
+  $$('#nav .nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+  $$('.view').forEach(s => s.classList.toggle('active', s.dataset.view === v));
   const [t, sub] = TITLES[v] || ['', ''];
   const titleEl = $('#pageTitle');
   titleEl.textContent = t;
+  $('#pageSub').textContent = sub;
   titleEl.classList.remove('title-swap');
   void titleEl.offsetWidth;
   titleEl.classList.add('title-swap');
-  $('#pageSub').textContent = sub;
+  if ($('#viewWrap')) $('#viewWrap').scrollTop = 0;
+  closeSide();
 
   clearInterval(state.overviewTimer);
   stopLive();
@@ -133,7 +182,7 @@ function showView(v) {
   if (v === 'live') startLive();
   if (v === 'search' && !$('#searchList').children.length) doSearch(true);
   if (v === 'devices') loadDevices();
-  if (v === 'rules') loadRules();
+  if (v === 'rules') { loadRules(); loadAlerts(); }
   if (v === 'reports') loadReports();
   if (v === 'settings') loadConfig();
   if (location.hash !== '#' + v) history.replaceState(null, '', '#' + v);
@@ -141,65 +190,171 @@ function showView(v) {
 
 /* ---------------- 概览 ---------------- */
 
+function greeting() {
+  const h = new Date().getHours();
+  if (h < 5) return '夜深了';
+  if (h < 11) return '上午好';
+  if (h < 13) return '中午好';
+  if (h < 18) return '下午好';
+  return '晚上好';
+}
+
+function renderTrend(buckets) {
+  const svg = $('#trendSvg');
+  if (!svg) return;
+  const W = 720, H = 230, padL = 42, padR = 16, padT = 16, padB = 28;
+  const n = (buckets || []).length;
+  if (!n) { svg.innerHTML = ''; return; }
+  const vals = buckets.map(b => Number(b.n) || 0);
+  const maxV = Math.max(1, ...vals) * 1.18;
+  const pts = vals.map((v, i) => ({
+    x: padL + (n > 1 ? i / (n - 1) : 0) * (W - padL - padR),
+    y: padT + (1 - v / maxV) * (H - padT - padB),
+  }));
+  let d = `M${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 1; i < n; i++) {
+    const p = pts[i - 1], c = pts[i], midX = (p.x + c.x) / 2;
+    d += ` C${midX.toFixed(1)} ${p.y.toFixed(1)}, ${midX.toFixed(1)} ${c.y.toFixed(1)}, ${c.x.toFixed(1)} ${c.y.toFixed(1)}`;
+  }
+  let grid = '', axis = '';
+  const rows = 4;
+  for (let i = 0; i <= rows; i++) {
+    const y = padT + (i / rows) * (H - padT - padB);
+    grid += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}"/>`;
+    const v = Math.round(maxV * (1 - i / rows));
+    axis += `<text x="${padL - 8}" y="${y + 3}" text-anchor="end">${v >= 10000 ? (v / 1000).toFixed(0) + 'k' : fmtInt(v)}</text>`;
+  }
+  const ticks = Array.from(new Set([0, Math.round((n - 1) / 3), Math.round(2 * (n - 1) / 3), n - 1]));
+  ticks.forEach(i => {
+    if (!buckets[i]) return;
+    const x = pts[i].x;
+    const lab = i === n - 1 ? '现在' : `${pad(new Date(buckets[i].t).getHours())}:00`;
+    const anchor = i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle';
+    axis += `<text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="${anchor}">${lab}</text>`;
+  });
+  const area = `${d} L${(W - padR).toFixed(1)} ${H - padB} L${padL} ${H - padB} Z`;
+  const dots = pts.map(p => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3"/>`).join('');
+  svg.innerHTML = `
+    <defs>
+      <linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="rgba(91,157,255,.32)"/><stop offset="1" stop-color="rgba(91,157,255,0)"/>
+      </linearGradient>
+      <linearGradient id="trendStroke" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" stop-color="#5b9dff"/><stop offset="1" stop-color="#2dd4bf"/>
+      </linearGradient>
+    </defs>
+    <g class="trend-grid">${grid}</g>
+    <g class="trend-axis">${axis}</g>
+    <path class="trend-area" d="${area}" fill="url(#trendFill)"/>
+    <path class="trend-line" d="${d}"/>
+    <g class="trend-dots">${dots}</g>`;
+}
+
+function renderDonut(severity) {
+  const svg = $('#donutSvg');
+  if (!svg) return;
+  const s = severity || {};
+  const errN = [0, 1, 2, 3].reduce((a, k) => a + (Number(s[k]) || 0), 0);
+  const items = [
+    { label: '错误', color: 'var(--danger)', n: errN },
+    { label: '警告', color: 'var(--warn)', n: Number(s[4]) || 0 },
+    { label: '通知', color: 'var(--accent-3)', n: Number(s[5]) || 0 },
+    { label: '信息', color: 'var(--info)', n: Number(s[6]) || 0 },
+    { label: '调试', color: 'var(--dim-2)', n: Number(s[7]) || 0 },
+  ];
+  const total = items.reduce((a, b) => a + b.n, 0);
+  const C = 2 * Math.PI * 58;
+  let off = 0;
+  let arcs = '';
+  if (total > 0) {
+    for (const it of items) {
+      if (!it.n) continue;
+      const frac = it.n / total;
+      const len = Math.max(0.5, frac * C - (frac >= 0.999 ? 0 : 3));
+      arcs += `<circle class="donut-seg" cx="74" cy="74" r="58" stroke="${it.color}" stroke-dasharray="${len.toFixed(1)} ${C.toFixed(1)}" stroke-dashoffset="${(-off).toFixed(1)}"/>`;
+      off += frac * C;
+    }
+  }
+  svg.innerHTML = `<circle cx="74" cy="74" r="58" fill="none" stroke="var(--line)" stroke-width="15" opacity=".55"/>` + arcs;
+  $('#donutTotal').textContent = total ? fmtCompact(total) : '—';
+  $('#sevLegend').innerHTML = items.map(it => `
+    <div class="legend-row"><i class="dot" style="background:${it.color}"></i>${it.label}
+      <b>${fmtInt(it.n)}</b><small>${total ? (it.n / total * 100).toFixed(1) + '%' : '0%'}</small></div>`).join('');
+}
+
+function shortHost(h) {
+  const d = state.devices.find(x => (x.key || x.host) === h || x.host === h);
+  return d && d.alias ? d.alias : (h || '—');
+}
+
+function renderDeviceRank(top) {
+  const box = $('#deviceRank');
+  if (!box) return;
+  const list = (top || []).slice(0, 8);
+  if (!list.length) { box.innerHTML = '<div class="empty"><b>还没有设备上报</b>设备发送日志后这里会显示排行</div>'; return; }
+  const max = Math.max(1, list[0].n);
+  box.innerHTML = list.map((h, i) => `
+    <div class="rank-row">
+      <span class="rank-ico">${i + 1}</span>
+      <div class="rank-main">
+        <div class="rank-name"><span style="color:var(--txt);font-family:var(--sans);font-size:12px">${esc(shortHost(h.host))}<span style="font-family:var(--mono);margin-left:6px;color:var(--dim-2);font-size:10px">${esc(h.ip || '')}</span></span><span>${(h.n / max * 100).toFixed(0)}%</span></div>
+        <div class="rank-bar"><i style="width:${Math.max(6, h.n / max * 100).toFixed(1)}%"></i></div>
+      </div>
+      <span class="rank-val">${fmtInt(h.n)}</span>
+    </div>`).join('');
+}
+
+function renderAlertMini(recent) {
+  const box = $('#alertMini');
+  if (!box) return;
+  const list = (recent || []).slice(0, 5);
+  if (!list.length) { box.innerHTML = '<div class="empty">没有异常记录</div>'; return; }
+  box.innerHTML = list.map(e => {
+    const tone = e.severity <= 3 ? 'err' : e.severity === 4 ? 'warn' : 'info';
+    return `<div class="alert-mini-row"><i class="dot ${tone}"></i>
+      <div><b>${esc(shortHost(e.host || e.ip))}${e.app ? ' · ' + esc(e.app) : ''}</b><p title="${esc(e.msg)}">${esc(e.msg)}</p></div>
+      <span class="t">${fmtRel(e.ts)}</span>
+    </div>`;
+  }).join('');
+}
+
 async function loadOverview(first) {
   clearInterval(state.overviewTimer);
   try {
     const o = await api('overview');
+    $('#heroGreet').textContent = greeting();
+    $('#heroLast24').textContent = fmtInt(o.last24);
+    $('#heroTime').textContent = '刚刚';
+    $('#ovRate').textContent = o.rate.toFixed(1) + ' /s';
+    $('#ovTotal').textContent = fmtInt(o.total);
+
     $('#stToday').textContent = fmtInt(o.today);
-    $('#stLast24').textContent = fmtInt(o.last24);
+    $('#stTodayDelta').textContent = '累计';
+    $('#stTodayTip').textContent = o.total ? fmtInt(o.total) + ' 条' : '还没有日志';
     $('#stHosts').textContent = fmtInt(o.hosts);
+    $('#stHostsTip').textContent = o.hosts ? '自动发现' : '等待上报';
+    $('#stLast24').textContent = fmtInt(o.last24);
+    $('#stRate').textContent = o.rate.toFixed(1);
     $('#stSize').textContent = fmtSize(o.db_size_mb);
-    $('#stRetention').textContent = `保留 ${o.retention_days} 天 / 上限 ${fmtSize(o.max_db_mb)}`;
-    $('#stTodayTip').textContent = o.total ? `累计 ${fmtInt(o.total)} 条` : '还没有日志';
-    $('#stRateTip').textContent = `当前 ${o.rate.toFixed(1)} 条/秒`;
-    $('#sideRate').textContent = o.rate.toFixed(o.rate < 10 ? 1 : 0);
+    const pct = o.max_db_mb > 0 ? Math.min(100, o.db_size_mb / o.max_db_mb * 100) : 0;
+    $('#stPct').textContent = pct.toFixed(pct < 10 ? 1 : 0) + '%';
+    $('#stRetention').textContent = `保留 ${o.retention_days} 天 · 上限 ${fmtSize(o.max_db_mb)}`;
 
-    const max = Math.max(1, ...o.buckets.map(b => b.n));
-    const bt = o.buckets.map(b => new Date(b.t));
-    if (bt.length) {
-      const lab = i => `${pad(bt[i].getHours())}:00`;
-      $('#chartX').innerHTML = [0, 6, 12, 18, bt.length - 1]
-        .map(i => `<span>${i === bt.length - 1 ? '现在' : lab(i)}</span>`).join('');
-    }
-    $('#chart').innerHTML = o.buckets.map(b => {
-      const h = Math.round((b.n / max) * 100);
-      const t = new Date(b.t);
-      return `<div class="bar" data-empty="${b.n ? 0 : 1}" style="height:${Math.max(2, h)}%"
-        title="${pad(t.getHours())}:00 · ${fmtInt(b.n)} 条"></div>`;
-    }).join('');
+    $('#sideLiveRate').textContent = o.rate.toFixed(o.rate < 10 ? 1 : 0) + '/s';
+    $('#sideStorageText').textContent = `${fmtSize(o.db_size_mb)} / ${fmtSize(o.max_db_mb)}`;
+    $('#sideStorageBar').style.width = Math.max(0, Math.min(100, pct)).toFixed(1) + '%';
+    $('#sideStorageKeep').textContent = `保留 ${o.retention_days} 天`;
 
-    const sevTotal = Object.values(o.severity).reduce((a, b) => a + b, 0) || 1;
-    const sevRows = Object.keys(o.severity)
-      .map(Number).sort((a, b) => a - b)
-      .map(k => {
-        const n = o.severity[k];
-        const pct = Math.round(n / sevTotal * 100);
-        return `<div class="row" style="grid-template-columns:58px minmax(0,1fr) 76px">
-          <div>${sevBadge(k)}</div>
-          <div class="bar-mini"><i style="width:${Math.max(2, pct)}%"></i></div>
-          <div class="dim mono" style="text-align:right">${fmtInt(n)}</div>
-        </div>`;
-      }).join('');
-    $('#sevBars').innerHTML = sevRows || `<div class="empty">近 24 小时没有日志</div>`;
-
-    $('#topHosts').innerHTML = o.top_hosts.length ? o.top_hosts.map(h => `
-      <div class="row" style="grid-template-columns:minmax(0,1fr) 96px">
-        <div class="trunc"><b>${esc(h.host || h.ip)}</b> <span class="dim">${esc(h.ip || '')}</span></div>
-        <div class="dim mono" style="text-align:right">${fmtInt(h.n)}</div>
-      </div>`).join('') : `<div class="empty">还没有设备上报</div>`;
-
-    $('#recent').innerHTML = o.recent && o.recent.length ? o.recent.map(e => `
-      <div class="row" style="grid-template-columns:62px 96px minmax(0,1fr)">
-        <div>${sevBadge(e.severity)}</div>
-        <div class="trunc dim">${esc(e.host || e.ip)}</div>
-        <div class="trunc" title="${esc(e.msg)}">${esc(e.msg)}</div>
-      </div>`).join('') : `<div class="empty">没有异常记录</div>`;
-
+    $('#trendSub').textContent = '按小时聚合 · 近 24 小时';
+    renderTrend(o.buckets || []);
+    renderDonut(o.severity || {});
+    renderDeviceRank(o.top_hosts || []);
+    renderAlertMini(o.recent || []);
     if (first) refreshDeviceOptions();
   } catch (e) {
     toast('加载概览失败：' + e.message, true);
   }
-  state.overviewTimer = setInterval(() => { if (state.view === 'overview') loadOverview(false); }, 15000);
+  state.overviewTimer = setInterval(() => { if (state.view === 'overview' && !document.hidden) loadOverview(false); }, 15000);
 }
 
 /* ---------------- 单框下拉（显示 + 下拉合一，只能从已有项里选，可多选） ---------------- */
@@ -324,6 +479,7 @@ async function refreshDeviceOptions() {
     const d = await api('devices');
     state.devices = d.devices || [];
   } catch (e) { return; }
+  if ($('#sideDevCount')) $('#sideDevCount').textContent = state.devices.length;
   // 同名不同 IP 的设备会有多个 key，下拉里把 IP 也带上，避免看起来重复
   const hostCount = {};
   state.devices.forEach(x => { hostCount[x.host] = (hostCount[x.host] || 0) + 1; });
@@ -336,12 +492,10 @@ async function refreshDeviceOptions() {
   const opts = ['<option value="">全部设备</option>'].concat(
     all.map(x => `<option value="${esc(x.value)}">${esc(x.label)}</option>`)
   ).join('');
-  const s1 = $('#liveHost'), s2 = $('#sHost'), v1 = s1.value, v2 = s2.value;
-  s1.innerHTML = opts; s2.innerHTML = opts;
-  s1.value = v1; s2.value = v2;
-  // 报告页「设备 AI 报告」单框：只列设备，可多选，选中值保持
+  const s1 = $('#liveHost'), s2 = $('#sHost');
+  if (s1) { const v1 = s1.value; s1.innerHTML = opts; s1.value = v1; }
+  if (s2) { const v2 = s2.value; s2.innerHTML = opts; s2.value = v2; }
   if (combos.repDevice) combos.repDevice.setItems(all, combos.repDevice.values());
-  // 设置页「仅分析哪些设备」单框：第一项为全部设备，可多选
   if (combos.repScope) combos.repScope.setItems([{ value: '', label: '全部设备（不限制）' }].concat(all), combos.repScope.values());
   updateRepDeviceBtn();
 }
@@ -349,8 +503,12 @@ async function refreshDeviceOptions() {
 function updateRepDeviceBtn() {
   const btn = $('#repDeviceBtn');
   if (!btn) return;
-  const n = combos.repDevice ? combos.repDevice.values().length : 0;
+  const n = combos.repDevice ? combos.repDevice.values().filter(Boolean).length : 0;
   btn.textContent = n > 1 ? `设备 AI 报告（${n} 台）` : '设备 AI 报告';
+}
+
+function devByKey(key) {
+  return state.devices.find(d => (d.key || d.host) === key || d.host === key);
 }
 
 /* ---------------- 实时 ---------------- */
@@ -366,21 +524,42 @@ function liveQS() {
   return p.toString();
 }
 
+function liveRowHtml(e) {
+  const s = Math.max(0, Math.min(7, e.severity | 0));
+  return `<div class="live-row s${s}">
+    <span class="t">${fmtTime(e.ts, false)}</span>
+    <span class="host" title="${esc(e.ip || '')}">${esc(e.host || e.ip || '—')}</span>
+    <span class="sev s${s}" title="${SEV[s]}">${SEV_SHORT[s]}</span>
+    <span class="tag" title="${esc(e.app || '')}">${esc(e.app || '—')}</span>
+    <span class="msg">${esc(e.msg || '')}</span>
+  </div>`;
+}
+
+function updateLiveCount() {
+  const el = $('#liveCount');
+  if (el) el.textContent = `已接收 ${state.liveCount} 条`;
+}
+
 async function startLive() {
   stopLive();
-  const list = $('#liveList');
-  list.innerHTML = '';
+  const feed = $('#liveFeed');
+  feed.innerHTML = '';
   state.liveCount = 0;
+  updateLiveCount();
   const qs = liveQS();
-
   // 先铺一层最近的日志，避免白屏
   try {
     const r = await api('logs?range=1h&limit=80&' + qs);
-    const rows = (r.logs || []).slice().reverse();
-    rows.forEach(e => appendLive(e, true));
-    list.scrollTop = list.scrollHeight;
+    const rows = r.logs || [];
+    feed.innerHTML = rows.map(liveRowHtml).join('');
+    state.liveCount = rows.length;
+    if (rows.length) {
+      const maxId = rows.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0);
+      state.lastLiveId = Math.max(state.lastLiveId, maxId);
+    }
+    updateLiveCount();
   } catch (e) { /* 忽略 */ }
-
+  if (state.livePaused) return;
   connectSSE(qs);
 }
 
@@ -395,13 +574,14 @@ function connectSSE(qs) {
   es.onerror = () => {
     es.close();
     if (state.es === es) state.es = null;
-    if (!got) startPolling(qs);
+    if (!got && !state.livePaused) startPolling(qs);
   };
 }
 
 function startPolling(qs) {
   stopPolling();
   state.pollTimer = setInterval(async () => {
+    if (state.livePaused) return;
     try {
       const r = await api('logs/since?id=' + state.lastLiveId + '&limit=200&' + qs);
       (r.logs || []).forEach(e => appendLive(e));
@@ -423,19 +603,12 @@ function appendLive(e, silent) {
   if (!e || state.livePaused) return;
   if (e.id && e.id <= state.lastLiveId && !silent) return;
   if (e.id) state.lastLiveId = Math.max(state.lastLiveId, e.id);
-  const list = $('#liveList');
-  const div = document.createElement('div');
-  const date = new Date(e.ts);
-  const today = new Date().toDateString() === date.toDateString();
-  div.className = `live-item s${e.severity}`;
-  div.innerHTML = `<div class="t">${today ? fmtTime(e.ts) : fmtTime(e.ts, true)}</div>
-    <div class="h" title="${esc(e.ip)}">${esc(e.host || e.ip)}</div>
-    <div>${sevBadge(e.severity)}</div>
-    <div class="m">${esc(e.msg)}</div>`;
-  list.appendChild(div);
+  const feed = $('#liveFeed');
+  if (!feed) return;
+  feed.insertAdjacentHTML('afterbegin', liveRowHtml(e));
   state.liveCount++;
-  while (list.children.length > 600) list.removeChild(list.firstChild);
-  if ($('#followChk').checked) list.scrollTop = list.scrollHeight;
+  while (feed.children.length > 600) feed.lastElementChild.remove();
+  updateLiveCount();
 }
 
 /* ---------------- 搜索 ---------------- */
@@ -465,11 +638,37 @@ function highlight(msg, q) {
   return out;
 }
 
+function logDevInfo(e) {
+  const key = e.host || e.ip || '';
+  const d = state.devices.find(x => (x.key || x.host) === key || x.host === e.host || (x.ip && x.ip === e.ip));
+  const name = d ? (d.alias || d.host) : (e.host || e.ip || '—');
+  return { name, key: d ? (d.key || d.host) : key, muted: !!(d && d.muted) };
+}
+
+function logDetailHtml(e) {
+  const dv = logDevInfo(e);
+  const rawText = `时间：${new Date(e.ts).toLocaleString('zh-CN')}\n主机：${e.host || '—'}    IP：${e.ip || '—'}\n程序：${e.app || '—'}\n级别：${SEV[e.severity] || e.severity}    设施：${FAC[e.facility] || e.facility}    通道：${e.proto || '—'}\n\n${e.msg || ''}${e.raw ? '\n\n原始报文：\n' + e.raw : ''}`;
+  return `<div class="log-detail">
+    <div class="log-detail-grid">
+      <div class="log-kv">设备<b>${esc(dv.name)}（${esc(e.host || '—')}）</b></div>
+      <div class="log-kv">来源 IP<b>${esc(e.ip || '—')}</b></div>
+      <div class="log-kv">程序<b>${esc(e.app || '—')}</b></div>
+      <div class="log-kv">级别 / 通道<b>${esc(SEV[e.severity] || e.severity || '—')} / ${esc(e.proto || '—')}</b></div>
+    </div>
+    <pre class="log-raw"></pre>
+    <div class="log-detail-actions">
+      <button class="btn ghost sm" data-act="copy-log" type="button">复制原文</button>
+      <button class="btn sm" data-act="ask-log" type="button">✦ 问 AI 这条日志</button>
+    </div>
+  </div>`;
+}
+
 async function doSearch(reset) {
   if (reset) {
     state.searchOffset = 0;
+    state.openedLogId = null;
     state.searchQS = searchQS();
-    $('#searchList').innerHTML = '<div class="empty">正在检索…</div>';
+    $('#searchList').innerHTML = '<div class="empty" style="padding:34px 12px">正在检索…</div>';
   }
   const qs = state.searchQS + '&limit=100&offset=' + state.searchOffset;
   try {
@@ -477,46 +676,60 @@ async function doSearch(reset) {
     const list = $('#searchList');
     if (reset) list.innerHTML = '';
     if (!r.logs || !r.logs.length) {
-      if (reset) list.innerHTML = `<div class="empty"><b>没有匹配的日志</b>换个关键词或放宽时间范围试试</div>`;
+      if (reset) list.innerHTML = `<div class="empty"><b>没有匹配的日志</b>换个关键词、设备或放宽时间范围试试</div>`;
       $('#sMore').style.display = 'none';
+      if (reset) $('#searchCount').textContent = '共 0 条结果';
       return;
     }
     const q = $('#sQ').value.trim();
     const frag = document.createDocumentFragment();
     for (const e of r.logs) {
+      const dv = logDevInfo(e);
       const row = document.createElement('div');
-      row.className = 'logline';
+      row.className = 'log-row';
+      row.dataset.logId = String(e.id || '');
       row.innerHTML = `<div class="time">${fmtTime(e.ts, true)}</div>
-        <div class="host" title="${esc(e.ip)}">${esc(e.host || e.ip)}</div>
+        <div class="dev"><i class="dot ${dv.muted ? 'off' : 'ok'}"></i><span title="${esc(e.ip || '')}">${esc(dv.name)}</span></div>
         <div>${sevBadge(e.severity)}</div>
-        <div class="msg">${highlight(e.msg, q)}</div>`;
-      row.addEventListener('click', () => {
-        const old = row.querySelector('.raw');
-        if (old) { old.remove(); row.classList.remove('open'); return; }
-        const raw = document.createElement('div');
-        raw.className = 'raw';
-        const rawText = document.createElement('div');
-        rawText.className = 'raw-text';
-        rawText.textContent = `时间：${new Date(e.ts).toLocaleString('zh-CN')}\n主机：${e.host || '—'}    IP：${e.ip || '—'}\n程序：${e.app || '—'}\n级别：${SEV[e.severity] || e.severity}    设施：${FAC[e.facility] || e.facility}    通道：${e.proto || '—'}\n\n${e.msg}${e.raw ? '\n\n原始报文：\n' + e.raw : ''}`;
-        const rawActs = document.createElement('div');
-        rawActs.className = 'raw-actions';
-        const ask = document.createElement('button');
-        ask.type = 'button';
-        ask.className = 'btn ghost sm';
-        ask.textContent = '问 AI 这条日志';
-        ask.onclick = ev2 => {
-          ev2.stopPropagation();
-          openAIChat({ logs: [e], question: '请分析这条日志报错的原因，并给出排查与处理建议。' });
-        };
-        rawActs.appendChild(ask);
-        raw.append(rawText, rawActs);
-        row.appendChild(raw);
+        <div class="msg">${highlight(e.msg, q)}</div>
+        <div class="chev">›</div>`;
+      row.addEventListener('click', ev => {
+        if (ev.target.closest('.log-detail')) return;
+        const wasOpen = row.classList.contains('open');
+        $$('#searchList .log-row.open').forEach(x => {
+          x.classList.remove('open');
+          const d = x.querySelector('.log-detail');
+          if (d) d.remove();
+        });
+        if (wasOpen) { state.openedLogId = null; return; }
+        state.openedLogId = e.id;
+        row.insertAdjacentHTML('beforeend', logDetailHtml(e));
         row.classList.add('open');
+        const det = row.querySelector('.log-detail');
+        if (det) {
+          const pre = det.querySelector('.log-raw');
+          if (pre) pre.textContent = `时间：${new Date(e.ts).toLocaleString('zh-CN')}\n主机：${e.host || '—'}    IP：${e.ip || '—'}\n程序：${e.app || '—'}\n级别：${SEV[e.severity] || e.severity}    设施：${FAC[e.facility] || e.facility}    通道：${e.proto || '—'}\n\n${e.msg || ''}${e.raw ? '\n\n原始报文：\n' + e.raw : ''}`;
+          const cp = det.querySelector('[data-act="copy-log"]');
+          if (cp) cp.onclick = ev2 => {
+            ev2.stopPropagation();
+            const txt = pre ? pre.textContent : '';
+            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => toast('已复制原始日志')).catch(() => toast('复制失败，请手动选择文本复制', true));
+            else toast('当前环境不支持自动复制，请手动选择复制', true);
+          };
+          const ask = det.querySelector('[data-act="ask-log"]');
+          if (ask) ask.onclick = ev2 => {
+            ev2.stopPropagation();
+            openAIChat({ logs: [e], question: '请分析这条日志报错的原因，并给出排查与处理建议。' });
+          };
+        }
       });
       frag.appendChild(row);
     }
     list.appendChild(frag);
     state.searchOffset += r.logs.length;
+    const shown = state.searchOffset;
+    const qLabel = q ? ` · 关键词「${q}」` : '';
+    $('#searchCount').textContent = `已显示 ${fmtInt(shown)} 条${r.has_more ? '（还有更多）' : ''}${qLabel}`;
     $('#sMore').style.display = r.has_more ? '' : 'none';
   } catch (e) {
     toast('搜索失败：' + e.message, true);
@@ -526,139 +739,151 @@ async function doSearch(reset) {
 
 /* ---------------- 设备 ---------------- */
 
+const DEV_ICONS = [
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="10" width="18" height="7" rx="2"/><path d="M7 10V7M17 10V7M7 17v3M17 17v3" stroke-linecap="round"/><circle cx="7.5" cy="13.5" r=".8" fill="currentColor"/><circle cx="11" cy="13.5" r=".8" fill="currentColor"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3.5 9a12 12 0 0 1 17 0M6.5 12.2a7.5 7.5 0 0 1 11 0M9.5 15.3a3.4 3.4 0 0 1 5 0" stroke-linecap="round"/><circle cx="12" cy="18.4" r="1.1" fill="currentColor"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="7" width="19" height="10" rx="2"/><path d="M7 10v4M11 10v4M15 10v4M19 10v4" stroke-linecap="round"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h4" stroke-linecap="round"/><circle cx="16.5" cy="15.5" r="1" fill="currentColor"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="11" rx="2"/><path d="M8 20h8M12 15v5M7 9l2.2 2.4L11.5 8l2.3 3 2.2-2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8h11a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4z" stroke-linejoin="round"/><path d="m17 11 4-2v6l-4-2M7 16v3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="12" r="1.8"/></svg>',
+];
+const DEV_PALETTE = [
+  ['var(--accent)', 'var(--accent-soft)', 'rgba(91,157,255,.17)'],
+  ['var(--accent-2)', 'var(--teal-soft)', 'rgba(45,212,191,.16)'],
+  ['var(--accent-3)', 'rgba(167,139,250,.13)', 'rgba(167,139,250,.16)'],
+  ['var(--good)', 'rgba(52,211,153,.11)', 'rgba(52,211,153,.14)'],
+  ['var(--warn)', 'rgba(245,184,74,.12)', 'rgba(245,184,74,.16)'],
+  ['var(--dim)', 'rgba(126,143,168,.12)', 'rgba(126,143,168,.12)'],
+];
+const DEV_SPARKS = [
+  'M2 22 12 18 20 21 30 12 40 15 52 8 62 11 80 4',
+  'M2 20 12 17 22 19 32 13 44 16 54 9 66 12 80 7',
+  'M2 24 12 21 24 23 34 16 44 18 54 9 66 14 78 10',
+  'M2 18 14 20 24 15 34 17 44 10 56 12 68 8 80 9',
+  'M2 14 12 18 24 12 34 20 44 15 56 21 68 17 80 22',
+  'M2 8 14 10 24 13 34 12 44 16 54 18 66 20 78 22',
+];
+
+function renderDevices() {
+  const grid = $('#deviceGrid');
+  if (!grid) return;
+  const list = state.devices || [];
+  const now = Date.now();
+  const active = list.filter(d => d.last_ts && now - d.last_ts < 5 * 60 * 1000).length;
+  const muted = list.filter(d => d.muted).length;
+  const totalN = list.reduce((a, d) => a + (Number(d.n) || 0), 0);
+  $('#devSummary').innerHTML = `
+    <span class="summary-chip"><i class="dot ok"></i><b>${active}</b> 台最近 5 分钟有上报</span>
+    <span class="summary-chip"><i class="dot warn"></i><b>${muted}</b> 台已静音</span>
+    <span class="summary-chip"><i class="dot"></i>共 <b>${list.length}</b> 台设备 · 累计 <b>${fmtInt(totalN)}</b> 条日志</span>`;
+  if (!list.length) {
+    grid.innerHTML = `<div class="card" style="grid-column:1/-1"><div class="empty"><b>还没有设备</b>按「设置 → 设备接入」把设备指向这台 NAS 即可自动发现</div></div>`;
+    return;
+  }
+  grid.innerHTML = list.map((d, i) => {
+    const pal = DEV_PALETTE[i % DEV_PALETTE.length];
+    const ico = DEV_ICONS[i % DEV_ICONS.length];
+    const spark = DEV_SPARKS[i % DEV_SPARKS.length];
+    const recent = d.last_ts && now - d.last_ts < 5 * 60 * 1000;
+    const tone = d.muted ? 'off' : recent ? 'ok' : 'warn';
+    const statusText = d.muted ? '已静音' : recent ? '活跃' : '安静';
+    const key = d.key || d.host || '';
+    return `<div class="card hover device-card" style="--dev-c:${pal[0]};--dev-soft:${pal[1]};--dev-glow:${pal[2]}">
+      <i class="glow"></i>
+      <div class="device-top">
+        <span class="device-icon">${ico}</span>
+        <div class="device-name"><b>${esc(d.alias || d.host || d.ip)}${d.muted ? '<span class="muted-tag">静音</span>' : ''}</b><span>${esc(d.host || '')}${d.ip ? ' · ' + esc(d.ip) : ''}</span></div>
+        <span class="device-status"><i class="dot ${tone}"></i>${statusText}</span>
+      </div>
+      <div class="device-stats">
+        <div class="cell">累计日志<b>${fmtInt(d.n)}</b></div>
+        <div class="cell">最近上报<b>${d.last_ts ? fmtRel(d.last_ts) : '—'}</b></div>
+        <svg class="device-spark" viewBox="0 0 84 30"><path d="${spark}"/></svg>
+      </div>
+      <div class="device-foot">
+        <span class="last" title="${d.note ? esc(d.note) : ''}">${d.first_ts ? '首次 ' + fmtTime(d.first_ts, true) : '尚未上报'}${d.note ? ' · ' + esc(d.note) : ''}</span>
+        <button class="btn ghost sm" data-act="logs" data-key="${esc(key)}" type="button">查看</button>
+        <button class="btn sm" data-act="ai" data-key="${esc(key)}" type="button">✦ 问 AI</button>
+      </div>
+      <div class="device-actions">
+        <button class="btn" data-act="alias" data-key="${esc(key)}" type="button">别名</button>
+        <button class="btn" data-act="download" data-key="${esc(key)}" type="button">下载</button>
+        <button class="btn" data-act="mute" data-key="${esc(key)}" type="button">${d.muted ? '取消静音' : '静音'}</button>
+        <button class="btn del" data-act="del" data-key="${esc(key)}" type="button">删除</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
 async function loadDevices() {
   try {
     const d = await api('devices');
     state.devices = d.devices || [];
-    const body = $('#devBody');
-    if (!state.devices.length) {
-      body.innerHTML = `<tr><td colspan="6"><div class="empty"><b>还没有设备</b>按「设置 → 设备接入」把设备指向这台 NAS 即可</div></td></tr>`;
-      return;
-    }
-    body.innerHTML = state.devices.map(x => `
-      <tr>
-        <td><b>${esc(x.alias || x.host)}</b>${x.alias ? ` <span class="dim">${esc(x.host)}</span>` : ''}${x.muted ? ' <span class="dim">· 已静音</span>' : ''}</td>
-        <td class="mono" data-label="IP">${esc(x.ip || '—')}</td>
-        <td class="mono" data-label="累计条数">${fmtInt(x.n)}</td>
-        <td class="mono" data-label="首次出现">${x.first_ts ? fmtTime(x.first_ts, true) : '—'}</td>
-        <td class="mono" data-label="最近上报">${x.last_ts ? fmtRel(x.last_ts) : '—'}</td>
-        <td style="white-space:nowrap">
-          <button class="btn ghost sm" data-act="alias" data-key="${esc(x.key || x.host)}">别名</button>
-          <button class="btn ghost sm" data-act="logs" data-key="${esc(x.key || x.host)}">查看</button>
-          <button class="btn ghost sm ai-mini" data-act="ai" data-key="${esc(x.key || x.host)}" title="问 AI 分析这台设备的报错">问 AI</button>
-          <button class="btn ghost sm" data-act="download" data-key="${esc(x.key || x.host)}">下载</button>
-          <button class="btn ghost sm" data-act="mute" data-key="${esc(x.key || x.host)}" data-muted="${x.muted ? 1 : 0}">${x.muted ? '取消静音' : '静音'}</button>
-          <button class="btn danger sm" data-act="del" data-key="${esc(x.key || x.host)}">删除</button>
-        </td>
-      </tr>`).join('');
-
-    body.onclick = async ev => {
-      const btn = ev.target.closest('button[data-act]');
-      if (!btn) return;
-      const key = btn.dataset.key;
-      const dev = state.devices.find(d => (d.key || d.host) === key);
-      if (!dev) return;
-      if (btn.dataset.act === 'logs') {
-        showView('search');
-        $('#sHost').value = dev.key || dev.host;
-        $('#sQ').value = '';
-        $('#rangeSeg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.range === '24h'));
-        state.range = '24h';
-        doSearch(true);
-      } else if (btn.dataset.act === 'ai') {
-        openAIChat({ device: dev.key || dev.host });
-      } else if (btn.dataset.act === 'download') {
-        openDownload({
-          title: '下载日志',
-          sub: (dev.alias || dev.host) + (dev.ip ? ' · ' + dev.ip : ''),
-          devKey: dev.key || dev.host,
-          splitDefault: false,
-        });
-      } else if (btn.dataset.act === 'alias') {
-        const r = await uiDialog({
-          title: '设备信息',
-          sub: `${dev.host}${dev.ip ? ' · ' + dev.ip : ''}`,
-          fields: [
-            { id: 'alias', label: '别名（留空则显示主机名）', value: dev.alias || '', placeholder: '例如：路由器 / 车库摄像头' },
-            { id: 'note', label: '备注', value: dev.note || '', placeholder: '可选' },
-          ],
-          okText: '保存',
-        });
-        if (!r) return;
-        try {
-          await api('devices', { key: dev.key, alias: r.alias.trim(), note: r.note.trim(), muted: dev.muted });
-          toast('已保存');
-          loadDevices();
-          refreshDeviceOptions();
-        } catch (e) { toast('保存失败：' + e.message, true); }
-      } else if (btn.dataset.act === 'mute') {
-        await api('devices', { key: dev.key, alias: dev.alias || '', note: dev.note || '', muted: !dev.muted });
-        loadDevices();
-        refreshDeviceOptions();
-      } else if (btn.dataset.act === 'del') {
-        const ok = await uiConfirm(`删除设备「${dev.alias || dev.host}」${dev.ip ? '（' + dev.ip + '）' : ''}及其 ${fmtInt(dev.n)} 条日志？\n此操作不可恢复。`, '删除');
-        if (!ok) return;
-        try {
-          const r = await api('devices?key=' + encodeURIComponent(dev.key), undefined, 'DELETE');
-          toast(`已删除「${dev.alias || dev.host}」，清理 ${fmtInt(r.deleted)} 条日志`);
-          loadDevices();
-          refreshDeviceOptions();
-        } catch (e) { toast('删除失败：' + e.message, true); }
-      }
-    };
+    if ($('#sideDevCount')) $('#sideDevCount').textContent = state.devices.length;
+    renderDevices();
+    refreshDeviceOptions();
   } catch (e) { toast('加载设备失败：' + e.message, true); }
 }
 
-/* ---------------- 规则 ---------------- */
-
-async function loadRules() {
-  try {
-    const r = await api('rules');
-    const rules = r.rules || [];
-    if (!rules.length) {
-      $('#ruleList').innerHTML = `<div class="card"><div class="empty"><b>还没有告警规则</b>例如：某台设备 5 分钟内出现 3 条错误就推送</div></div>`;
-    } else {
-      $('#ruleList').innerHTML = rules.map(x => `
-        <div class="card">
-          <div class="card-h">
-            <h3>${esc(x.name)}</h3>
-            <span class="pill ${x.enabled ? '' : 'warn'}" style="margin-left:auto"><i class="dot"></i>${x.enabled ? '启用' : '停用'}</span>
-          </div>
-          <div class="hint-tip" style="margin-bottom:10px">
-            设备 <code>${esc(x.host || '全部')}</code> · 级别 ≤ <code>${SEV[x.sev_max] || x.sev_max}</code>
-            ${x.keyword ? ` · 关键词 <code>${esc(x.keyword)}</code>` : ' · 关键词留空（全部推送）'}
-            ${x.exclude ? ` · 排除 <code>${esc(x.exclude)}</code>` : ''}<br>
-            命中关键词即推送 · 合并 ${x.merge_sec || 60} 秒 · 冷却 ${Math.round((x.cooldown || 300) / 60)} 分钟 · 通道 ${esc(RULE_CH_LABEL[x.channel] || x.channel)}
-            ${x.last_fire ? `<br>上次触发 ${fmtRel(x.last_fire)}（命中 ${x.last_count} 条）` : ''}
-          </div>
-          <div style="display:flex;gap:8px">
-            <button class="btn ghost sm" data-act="edit" data-id="${x.id}">编辑</button>
-            <button class="btn ghost sm" data-act="test" data-id="${x.id}">测试通知</button>
-            <button class="btn danger sm" data-act="del" data-id="${x.id}" style="margin-left:auto">删除</button>
-          </div>
-        </div>`).join('');
-    }
-    $('#ruleList').onclick = async ev => {
-      const btn = ev.target.closest('button[data-act]');
-      if (!btn) return;
-      const rule = rules.find(r => String(r.id) === btn.dataset.id);
-      if (btn.dataset.act === 'del') {
-        if (!(await uiConfirm('删除规则「' + rule.name + '」？', '删除'))) return;
-        await api('rules?id=' + rule.id, undefined, 'DELETE');
-        loadRules();
-      } else if (btn.dataset.act === 'edit') {
-        openRuleModal(rule);
-      } else if (btn.dataset.act === 'test') {
-        btn.disabled = true;
-        try {
-          const res = await api('rules/test', rule);
-          toast(res.ok ? `已发送测试通知（命中 ${res.count} 条）` : '通知失败：' + res.error, !res.ok);
-        } catch (e) { toast('测试失败：' + e.message, true); }
-        btn.disabled = false;
-      }
-    };
-  } catch (e) { toast('加载规则失败：' + e.message, true); }
+async function onDeviceAction(ev) {
+  const btn = ev.target.closest('button[data-act]');
+  if (!btn) return;
+  const key = btn.dataset.key;
+  const dev = devByKey(key);
+  if (!dev) return;
+  const act = btn.dataset.act;
+  const realKey = dev.key || dev.host;
+  if (act === 'logs') {
+    showView('search');
+    $('#sHost').value = realKey;
+    if ($('#sHost').value !== realKey) $('#sHost').value = '';
+    $('#sQ').value = '';
+    state.range = '24h';
+    $$('#rangeSeg button').forEach(b => b.classList.toggle('on', b.dataset.range === '24h'));
+    doSearch(true);
+  } else if (act === 'ai') {
+    openAIChat({ device: realKey });
+  } else if (act === 'download') {
+    openDownload({
+      title: '下载日志',
+      sub: (dev.alias || dev.host) + (dev.ip ? ' · ' + dev.ip : ''),
+      devKey: realKey,
+      splitDefault: false,
+    });
+  } else if (act === 'alias') {
+    const r = await uiDialog({
+      title: '设备信息',
+      sub: `${dev.host || ''}${dev.ip ? ' · ' + dev.ip : ''}`,
+      fields: [
+        { id: 'alias', label: '别名（留空则显示主机名）', value: dev.alias || '', placeholder: '例如：路由器 / 车库摄像头' },
+        { id: 'note', label: '备注', value: dev.note || '', placeholder: '可选' },
+      ],
+      okText: '保存',
+    });
+    if (!r) return;
+    try {
+      await api('devices', { key: dev.key, alias: r.alias.trim(), note: r.note.trim(), muted: !!dev.muted });
+      toast('已保存');
+      loadDevices();
+    } catch (e) { toast('保存失败：' + e.message, true); }
+  } else if (act === 'mute') {
+    try {
+      await api('devices', { key: dev.key, alias: dev.alias || '', note: dev.note || '', muted: !dev.muted });
+      toast(dev.muted ? '已取消静音' : '已静音（不再触发告警与推送）');
+      loadDevices();
+    } catch (e) { toast('操作失败：' + e.message, true); }
+  } else if (act === 'del') {
+    const ok = await uiConfirm(`删除设备「${dev.alias || dev.host}」${dev.ip ? '（' + dev.ip + '）' : ''}及其 ${fmtInt(dev.n)} 条日志？\n此操作不可恢复。`, '删除');
+    if (!ok) return;
+    try {
+      const r = await api('devices?key=' + encodeURIComponent(dev.key), undefined, 'DELETE');
+      toast(`已删除「${dev.alias || dev.host}」，清理 ${fmtInt(r.deleted)} 条日志`);
+      loadDevices();
+    } catch (e) { toast('删除失败：' + e.message, true); }
+  }
 }
+
+/* ---------------- 规则 ---------------- */
 
 const RULE_CHANNELS = [
   ['webhook', '通用 Webhook'],
@@ -687,10 +912,65 @@ function syncRuleTargetHint() {
   hint.textContent = h.tip;
 }
 
+function rulePayload(r) {
+  return {
+    id: r.id || 0, name: r.name, enabled: r.enabled, host: r.host || '',
+    sev_max: Number(r.sev_max == null ? 7 : r.sev_max), keyword: r.keyword || '',
+    exclude: r.exclude || '', merge_sec: Number(r.merge_sec) || 60,
+    cooldown: Number(r.cooldown) || 300, channel: r.channel || 'webhook', target: r.target || '',
+  };
+}
+
+function renderRules(rules) {
+  const box = $('#ruleList');
+  if (!box) return;
+  if ($('#sideRuleCount')) $('#sideRuleCount').textContent = rules.length;
+  if (!rules.length) {
+    box.innerHTML = `<div class="card"><div class="empty"><b>还没有告警规则</b>点击右上角「＋ 新建规则」，例如：某台设备出现 SSH 失败就推送</div></div>`;
+    return;
+  }
+  box.innerHTML = rules.map(x => {
+    const kw = (x.keyword || '').trim().split(/\s+/).filter(Boolean);
+    const ex = (x.exclude || '').trim().split(/\s+/).filter(Boolean);
+    return `<div class="card hover rule-card" data-rule-id="${x.id}">
+      <div class="rule-head">
+        <b>${esc(x.name)}</b>
+        <span class="chip ${x.enabled ? 'teal' : ''}" style="margin-left:2px">${x.enabled ? '启用' : '停用'}</span>
+        <label class="switch" title="${x.enabled ? '点击停用' : '点击启用'}"><input type="checkbox" data-rule-on="${x.id}"${x.enabled ? ' checked' : ''}><span></span></label>
+      </div>
+      <div class="rule-kw">
+        ${kw.length ? kw.map(k => `<span class="kw-tag">${esc(k)}</span>`).join('') : '<span class="chip">关键词留空 · 全部推送</span>'}
+        ${ex.length ? `<span style="color:var(--dim-2);font-size:10.5px;align-self:center;margin-left:3px">排除</span>` + ex.map(k => `<span class="kw-tag ex">${esc(k)}</span>`).join('') : ''}
+      </div>
+      <div class="rule-desc">设备 <code>${esc(x.host || '全部设备')}</code> · 级别 ≤ <code>${SEV[x.sev_max] || x.sev_max}</code>
+        ${x.last_fire ? ` · 上次触发 ${fmtRel(x.last_fire)}（命中 ${x.last_count} 条）` : ''}</div>
+      <div class="rule-meta">
+        <span class="chip">合并 ${x.merge_sec || 60}s</span>
+        <span class="chip">冷却 ${Math.max(1, Math.round((x.cooldown || 300) / 60))}min</span>
+        <span class="chip teal">${esc(RULE_CH_LABEL[x.channel] || x.channel)}</span>
+        <span class="spacer"></span>
+        <button class="btn ghost sm" data-act="edit" data-id="${x.id}" type="button">编辑</button>
+        <button class="btn ghost sm" data-act="test" data-id="${x.id}" type="button">测试</button>
+        <button class="btn ghost sm ai" data-act="ai" data-id="${x.id}" type="button">✦ AI</button>
+        <button class="btn danger-soft sm" data-act="del" data-id="${x.id}" type="button">删除</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function loadRules() {
+  try {
+    const r = await api('rules');
+    state.rules = r.rules || [];
+    renderRules(state.rules);
+  } catch (e) { toast('加载规则失败：' + e.message, true); }
+}
+
 function openRuleModal(rule) {
   const r = rule || { name: '', enabled: true, host: '', sev_max: 7, keyword: '', exclude: '', merge_sec: 60, cooldown: 300, channel: 'webhook', target: '' };
   const hostOpts = ['<option value="">全部设备</option>']
     .concat(state.devices.map(d => `<option value="${esc(d.host)}">${esc(d.alias || d.host)}</option>`)).join('');
+  $('#modal').className = 'modal';
   $('#modal').innerHTML = `
     <h3>${rule ? '编辑规则' : '新建告警规则'}</h3>
     <div class="sub">设备字段支持通配符，例如 <code>router-*</code></div>
@@ -729,10 +1009,10 @@ function openRuleModal(rule) {
       <label class="check"><input type="checkbox" id="rmOn" ${r.enabled ? 'checked' : ''}>启用这条规则</label>
     </div>
     <div class="actions">
-      <button class="btn ghost" id="rmCancel">取消</button>
-      <button class="btn" id="rmSave">保存</button>
+      <button class="btn ghost" id="rmCancel" type="button">取消</button>
+      <button class="btn" id="rmSave" type="button">保存</button>
     </div>`;
-  $('#mask').classList.add('show');
+  showMaskEl($('#mask'));
   $('#rmCh').onchange = syncRuleTargetHint;
   syncRuleTargetHint();
   $('#rmCancel').onclick = closeModal;
@@ -760,33 +1040,89 @@ function openRuleModal(rule) {
 }
 
 function closeModal() {
-  $('#mask').classList.remove('show', 'chat');
-  $('#modal').className = 'modal';
+  const mask = $('#mask');
+  if (!mask.classList.contains('show')) return;
+  hideMaskEl(mask);
+  const modal = $('#modal');
+  setTimeout(() => {
+    if (mask.classList.contains('show')) return; // 期间又重新打开了
+    modal.className = 'modal';
+    modal.innerHTML = '';
+  }, 200);
 }
 
-/* ---------------- 告警列表（含 AI 建议） ---------------- */
+async function onRuleListEvent(ev) {
+  const list = state.rules || [];
+  const sw = ev.target.closest('input[data-rule-on]');
+  if (sw) {
+    const rule = list.find(r => String(r.id) === sw.dataset.ruleOn);
+    if (!rule) return;
+    try {
+      await api('rules', rulePayload({ ...rule, enabled: sw.checked }));
+      toast(`规则「${rule.name}」已${sw.checked ? '启用' : '停用'}`);
+      loadRules();
+    } catch (e) {
+      sw.checked = !sw.checked;
+      toast('操作失败：' + e.message, true);
+    }
+    return;
+  }
+  const btn = ev.target.closest('button[data-act]');
+  if (!btn) return;
+  const rule = list.find(r => String(r.id) === btn.dataset.id);
+  if (!rule) return;
+  const act = btn.dataset.act;
+  if (act === 'del') {
+    if (!(await uiConfirm('删除规则「' + rule.name + '」？', '删除'))) return;
+    try {
+      await api('rules?id=' + rule.id, undefined, 'DELETE');
+      toast('规则已删除');
+      loadRules();
+    } catch (e) { toast('删除失败：' + e.message, true); }
+  } else if (act === 'edit') {
+    openRuleModal(rule);
+  } else if (act === 'test') {
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = '发送中…';
+    try {
+      const res = await api('rules/test', rule);
+      toast(res.ok ? `已发送测试通知（命中 ${res.count} 条）` : '通知失败：' + (res.error || '未知错误'), !res.ok);
+    } catch (e) { toast('测试失败：' + e.message, true); }
+    btn.disabled = false;
+    btn.textContent = old;
+  } else if (act === 'ai') {
+    openAIChat({ question: `请帮我分析告警规则「${rule.name}」是否合理，并给出优化建议。` });
+  }
+}
+
+/* ---------------- 告警记录（含 AI 建议） ---------------- */
 
 async function loadAlerts() {
-  const card = $('#alertCard');
-  card.style.display = '';
   try {
     const r = await api('alerts?limit=80');
-    const list = r.alerts || [];
-    $('#alertList').innerHTML = list.length ? list.map(a => `
-      <div class="alert-row">
-        <div class="mono dim a-time">${fmtTime(a.ts, true)}</div>
-        <div class="trunc a-name"><b>${esc(a.name)}</b></div>
-        <div class="trunc a-msg" title="${esc(a.message)}">${a.ok ? '' : '⚠ '}${esc(a.message)}</div>
-        <div class="alert-acts"><button class="btn ghost sm" data-alert-ai="${a.id}">${a.advice ? '查看建议' : 'AI 分析'}</button></div>
-        ${a.advice ? `<div class="advice md" style="display:none">${mdToHtml(a.advice)}</div>` : ''}
-      </div>`).join('') : `<div class="empty">还没有触发过告警</div>`;
+    state.alerts = r.alerts || [];
+    const list = state.alerts;
+    const box = $('#alertList');
+    if (!box) return;
+    box.innerHTML = list.length ? list.map(a => `
+      <div class="tl-row" data-alert="${a.id}">
+        <i class="dot ${a.ok ? 'warn' : 'err'} tl-ico"></i>
+        <div class="tl-body">
+          <div class="tl-title"><b>${esc(a.name)}</b><time>${fmtTime(a.ts, true)} · ${fmtRel(a.ts)}</time></div>
+          <p title="${esc(a.message)}">${a.ok ? '' : '⚠ '}${esc(a.message)}</p>
+        </div>
+        <div class="tl-acts"><button class="btn ghost sm" data-alert-ai="${a.id}" type="button">${a.advice ? '查看建议' : 'AI 分析'}</button></div>
+        ${a.advice ? `<div class="alert-advice md" style="display:none">${mdToHtml(a.advice)}</div>` : ''}
+      </div>`).join('') : `<div class="empty"><b>还没有触发过告警</b>规则命中新日志后会在这里留下记录</div>`;
   } catch (e) { toast('加载告警失败：' + e.message, true); }
 }
 
 async function analyzeAlert(btn) {
-  if ($('#cfAIEnable') && !$('#cfAIEnable').checked) { toast('AI 总开关已关闭，请到设置里开启', true); return; }
-  const row = btn.closest('.alert-row');
-  const box = row.querySelector('.advice');
+  if ($('#cfAIEnable') && state.cfg && !$('#cfAIEnable').checked) { toast('AI 总开关已关闭，请到设置里开启', true); return; }
+  const row = btn.closest('.tl-row');
+  if (!row) return;
+  const box = row.querySelector('.alert-advice');
   if (box) {
     const show = box.style.display === 'none';
     box.style.display = show ? '' : 'none';
@@ -798,7 +1134,7 @@ async function analyzeAlert(btn) {
   try {
     const r = await api('ai/analyze', { alert_id: Number(btn.dataset.alertAi) });
     const d = document.createElement('div');
-    d.className = 'advice md';
+    d.className = 'alert-advice md';
     d.innerHTML = mdToHtml(r.advice || '');
     row.appendChild(d);
     btn.disabled = false;
@@ -811,7 +1147,7 @@ async function analyzeAlert(btn) {
 }
 
 async function analyzeRecentAlerts() {
-  if ($('#cfAIEnable') && !$('#cfAIEnable').checked) { toast('AI 总开关已关闭，请到设置里开启', true); return; }
+  if (state.cfg && $('#cfAIEnable') && !$('#cfAIEnable').checked) { toast('AI 总开关已关闭，请到设置里开启', true); return; }
   const btns = [$('#repAlerts'), $('#alertsAIAnalyze')].filter(Boolean);
   btns.forEach(b => b.disabled = true);
   toast('AI 正在分析最近告警，请稍候…');
@@ -820,6 +1156,7 @@ async function analyzeRecentAlerts() {
     if (r.warning) toast('AI 调用失败：' + r.warning, true);
     else toast('分析完成，已保存到报告');
     if (state.view === 'reports') loadReports();
+    else loadAlerts();
     if (r.report && r.report.id) openReport(r.report.id);
   } catch (e) { toast('分析失败：' + e.message, true); }
   finally { btns.forEach(b => b.disabled = false); }
@@ -827,8 +1164,9 @@ async function analyzeRecentAlerts() {
 
 /* ---------------- 报告 ---------------- */
 
-const KIND_LABEL = { daily: '日报', weekly: '周报', alert: '告警分析', device: '设备报告', manual: '报告' };
+const KIND_LABEL = { daily: '日报', weekly: '周报', alert: '告警分析', device: '设备报告', manual: '报告', custom: '自定义报告' };
 const repKind = kind => KIND_LABEL[kind] || kind || '报告';
+const KIND_CLASS = { daily: 'daily', weekly: 'weekly', alert: 'alert', device: 'device', custom: 'custom' };
 
 /* 极简 Markdown 渲染（标题/列表/表格/代码/粗体/行内代码），先转义再拼，避免注入 */
 function mdToHtml(src) {
@@ -884,93 +1222,258 @@ function mdToHtml(src) {
   }
   closeList(); closeTable();
   if (code) html += '</code></pre>';
-  return html;
+  return html || '<p class="dim">（无内容）</p>';
+}
+
+function mdExcerpt(md, n = 120) {
+  const t = String(md || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*]\s+/gm, '')
+    .replace(/^\s*\d+[.)]\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/[*_`|]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return t.length > n ? t.slice(0, n) + '…' : t;
 }
 
 async function loadAIUsage() {
   try {
     const r = await api('ai/usage');
     const u = r.usage || {};
-    $('#auCalls').textContent = fmtInt(u.calls || 0);
-    $('#auCallsTip').textContent = `成功 ${fmtInt(u.ok_calls || 0)} · 失败 ${fmtInt(u.failed_calls || 0)}`;
-    $('#auIn').textContent = fmtInt(u.prompt_tokens || 0);
-    $('#auCache').textContent = '缓存命中 ' + fmtInt(u.cached_tokens || 0);
-    $('#auOut').textContent = fmtInt(u.completion_tokens || 0);
+    if ($('#auCalls')) $('#auCalls').textContent = fmtInt(u.calls || 0);
+    if ($('#auCallsTip')) $('#auCallsTip').textContent = `成功 ${fmtInt(u.ok_calls || 0)} · 失败 ${fmtInt(u.failed_calls || 0)}`;
+    if ($('#auIn')) $('#auIn').textContent = fmtInt(u.prompt_tokens || 0);
+    if ($('#auCache')) $('#auCache').textContent = '缓存命中 ' + fmtInt(u.cached_tokens || 0);
+    if ($('#auOut')) $('#auOut').textContent = fmtInt(u.completion_tokens || 0);
     const cost = Number(u.cost_cny || 0);
-    $('#auCost').textContent = '¥' + (cost > 0 && cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2));
-    $('#auCostTip').textContent = u.unpriced_calls
+    if ($('#auCost')) $('#auCost').textContent = '¥' + (cost > 0 && cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2));
+    if ($('#auCostTip')) $('#auCostTip').textContent = u.unpriced_calls
       ? `${u.unpriced_calls} 次调用无内置价格（未计入）`
       : '按调用时段的峰谷价估算';
-    $('#auHint').textContent = 'DeepSeek 官方峰谷计价 · 估算' + (u.unpriced_calls ? '（部分模型无价格）' : '');
+    if ($('#auHint')) $('#auHint').textContent = 'DeepSeek 官方峰谷计价 · 估算' + (u.unpriced_calls ? '（部分模型无价格）' : '');
     const list = u.by_model || [];
-    $('#auModels').innerHTML = list.length ? list.map(m => `
-      <div class="row" style="grid-template-columns:minmax(0,1fr) auto auto;gap:8px">
-        <div class="mono trunc" title="${esc(m.model)}">${esc(m.model)}</div>
-        <div class="dim" style="font-size:11.5px">${fmtInt(m.calls)} 次 · 入 ${fmtInt(m.prompt_tokens)} / 出 ${fmtInt(m.completion_tokens)}</div>
-        <div class="mono" style="font-size:12px">¥${(Number(m.cost_cny || 0) < 0.01 && m.cost_cny > 0 ? Number(m.cost_cny).toFixed(4) : Number(m.cost_cny || 0).toFixed(2))}</div>
-      </div>`).join('') : '<div class="dim" style="font-size:11.5px;padding:6px 4px">还没有调用记录；点「测试连接」或生成一次报告后这里会有数据</div>';
+    if ($('#auModels')) $('#auModels').innerHTML = list.length ? list.map(m => `
+      <div class="au-model-row">
+        <div class="nm" title="${esc(m.model)}">${esc(m.model)}</div>
+        <div class="tk">${fmtInt(m.calls)} 次 · 入 ${fmtInt(m.prompt_tokens)} / 出 ${fmtInt(m.completion_tokens)}</div>
+        <div class="cost">¥${(Number(m.cost_cny || 0) < 0.01 && m.cost_cny > 0 ? Number(m.cost_cny).toFixed(4) : Number(m.cost_cny || 0).toFixed(2))}</div>
+      </div>`).join('') : '<div class="dim" style="font-size:11px;padding:6px 2px">还没有调用记录；点「测试连接」或生成一次报告后这里会有数据</div>';
   } catch (e) { /* 用量区静默失败，不影响报告列表 */ }
+}
+
+function renderReports(list, hintText) {
+  const box = $('#repList');
+  if (!box) return;
+  if ($('#repHint')) $('#repHint').textContent = hintText || '';
+  if (!list.length) {
+    box.innerHTML = '<div class="card" style="grid-column:1/-1"><div class="empty"><b>还没有报告</b>点上方「生成日报 / 生成周报」试试；开启自动报告后会定时生成</div></div>';
+    return;
+  }
+  box.innerHTML = list.map(x => `
+    <div class="card hover report-card">
+      <div class="report-top"><span class="kind-badge ${KIND_CLASS[x.kind] || 'daily'}">${esc(repKind(x.kind))}</span>${x.ai_ok ? '<span class="badge-ai">AI 分析</span>' : ''}<span style="margin-left:auto;font-size:10px;color:var(--dim-2)" title="${fmtTime(x.created, true)}">${fmtRel(x.created)}</span></div>
+      <h4>${esc(x.title)}</h4>
+      <p class="report-excerpt">${esc(mdExcerpt(x.content || '', 130) || (x.ai_ok ? 'AI 已分析并生成报告，点击查看详情。' : '本地统计报告，点击查看详情。'))}</p>
+      <div class="report-foot"><span class="chip mono">${esc(x.model || '本地统计')}</span><span style="margin-left:auto"></span>
+        <button class="btn ghost sm" data-rep-view="${x.id}" type="button">查看报告</button>
+        <button class="btn ghost sm" data-rep-del="${x.id}" type="button">删除</button>
+      </div>
+    </div>`).join('');
 }
 
 async function loadReports() {
   refreshDeviceOptions();
   loadAIUsage();
-  const box = $('#repList');
   try {
     const r = await api('reports?limit=60');
     const sched = r.schedule || {};
     const aiTip = r.ai_ready
       ? `AI 模型：${r.model || '已配置'}${sched.enable ? ` · 自动报告：每天 ${sched.hour}:00${sched.with_ai ? '（含 AI 分析）' : ''}` : ' · 自动报告已关闭'}`
-      : '未配置 AI 模型：报告只含本地统计；到「设置 → AI 分析」配置后才会附带建议';
-    $('#repHint').textContent = aiTip + (sched.device_name ? ` · 日报/周报仅分析：${sched.device_name}` : '');
-    const list = r.reports || [];
-    box.innerHTML = list.length ? list.map(x => `
-      <div class="rep-row">
-        <div class="rep-title"><span class="rep-kind ${esc(x.kind)}">${esc(repKind(x.kind))}</span><span>${esc(x.title)}</span>${x.ai_ok ? '<span class="rep-ai">AI</span>' : ''}</div>
-        <div class="rep-acts">
-          <button class="btn ghost sm" data-rep-view="${x.id}">查看</button>
-          <button class="btn danger sm" data-rep-del="${x.id}">删除</button>
-        </div>
-        <div class="rep-meta">${x.period_end > x.period_start ? `${fmtTime(x.period_start, true)} ~ ${fmtTime(x.period_end - 1, true)} · ` : ''}生成于 ${fmtTime(x.created, true)}${x.model ? ' · ' + esc(x.model) : ''}</div>
-      </div>`).join('') : '<div class="empty"><b>还没有报告</b>点上方「生成日报 / 生成周报」试试；开启自动报告后会定时生成</div>';
+      : '未配置 AI 模型：报告只含本地统计；到「设置 → AI 分析与报告」配置后才会附带建议';
+    renderReports(r.reports || [], aiTip + (sched.device_name ? ` · 日报/周报仅分析：${sched.device_name}` : ''));
   } catch (e) {
-    box.innerHTML = `<div class="empty">读取报告失败：${esc(e.message)}</div>`;
+    renderReports([], '');
+    $('#repList').innerHTML = `<div class="card" style="grid-column:1/-1"><div class="empty">读取报告失败：${esc(e.message)}</div></div>`;
   }
 }
 
+function closeReport() { hideMaskEl($('#reportMask')); }
+
 async function openReport(id) {
-  const box = $('#modal');
-  box.classList.add('wide');
+  const box = $('#reportModal');
   box.innerHTML = '<div class="empty">加载中…</div>';
-  $('#mask').classList.add('show');
+  showMaskEl($('#reportMask'));
   try {
     const r = await api('reports?id=' + Number(id));
     const rep = r.report;
+    const hasDisclaimer = (rep.content || '').includes('内容由AI审查');
     box.innerHTML = `
-      <h3>${esc(rep.title)}</h3>
-      <div class="sub">${esc(repKind(rep.kind))} · 生成于 ${fmtTime(rep.created, true)}${rep.model ? ' · 模型 ' + esc(rep.model) : ' · 仅本地统计'}</div>
-      <div class="md report-md">${mdToHtml(rep.content || '')}</div>
-      ${rep.ai_ok && !(rep.content || '').includes('内容由AI审查') ? '<div class="dim" style="font-size:11.5px;margin-top:8px">内容由AI审查，仅供参考。</div>' : ''}
-      <div class="actions"><button class="btn ghost" id="repClose">关闭</button></div>`;
-    $('#repClose').onclick = closeModal;
+      <div style="display:flex;align-items:flex-start;gap:10px">
+        <div style="flex:1;min-width:0"><h3>${esc(rep.title)}</h3>
+          <div class="meta">${esc(repKind(rep.kind))} · 生成于 ${fmtTime(rep.created, true)}${rep.model ? ' · 模型 ' + esc(rep.model) : ' · 仅本地统计'}${rep.ai_ok ? ' · 内容由AI审查，仅供参考' : ''}</div>
+        </div>
+        <button class="modal-close" id="reportClose" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="content">${mdToHtml(rep.content || '')}${rep.ai_ok && !hasDisclaimer ? '<blockquote>内容由AI审查，仅供参考。</blockquote>' : ''}</div>`;
+    $('#reportClose').onclick = closeReport;
   } catch (e) {
-    box.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div><div class="actions"><button class="btn ghost" id="repClose">关闭</button></div>`;
-    $('#repClose').onclick = closeModal;
+    box.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div><div class="actions"><button class="btn ghost" id="reportClose" type="button">关闭</button></div>`;
+    $('#reportClose').onclick = closeReport;
   }
 }
 
-async function generateReport(kind) {
-  const btn = kind === 'weekly' ? $('#repWeekly') : $('#repDaily');
-  const old = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = '生成中…';
-  try {
-    const r = await api('reports', { action: 'generate', kind });
-    toast('已生成：' + r.report.title);
-    loadReports();
-    openReport(r.report.id);
-  } catch (e) { toast('生成失败：' + e.message, true); }
-  finally { btn.disabled = false; btn.textContent = old; }
+function ymd(d) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function parseYmdMs(str, endExclusive) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || '').trim());
+  if (!m) return 0;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (isNaN(d.getTime())) return 0;
+  if (endExclusive) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+
+// 生成报告弹窗：选择报告类型、时间范围与要包含的详细内容模块
+function openReportDialog(preset) {
+  const kinds = ['daily', 'weekly', 'custom', 'device', 'alert'];
+  const kind0 = kinds.includes(preset) ? preset : 'daily';
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const yest = new Date(today); yest.setDate(yest.getDate() - 1);
+  const weekFrom = new Date(today); weekFrom.setDate(weekFrom.getDate() - 7);
+  const devOpts = (state.devices || []).length
+    ? state.devices.map(d => `<option value="${esc(d.key || d.host)}">${esc((d.alias || d.host) + (d.ip ? ' · ' + d.ip : ''))}</option>`).join('')
+    : '<option value="">暂无设备</option>';
+  const aiDefault = state.cfg ? state.cfg.report_ai !== false : true;
+  const scopeHint = () => {
+    const sc = combos.repScope ? combos.repScope.values().filter(Boolean) : [];
+    const items = combos.repScope ? (combos.repScope.items || []) : [];
+    const names = sc.map(v => { const it = items.find(x => x.value === v); return it ? it.label : v; });
+    return names.length ? `仅统计设置里选定的设备：${names.join('、')}。` : '统计全部设备（可在设置里限定只分析哪些设备）。';
+  };
+  $('#modal').className = 'modal';
+  $('#modal').innerHTML = `
+    <h3>生成报告</h3>
+    <div class="sub">选择报告类型、统计时间与要包含的详细内容；生成后会直接打开查看</div>
+    <div class="form-rows">
+      <div class="row2">
+        <label class="fld"><span>报告类型</span>
+          <select id="rgKind">
+            <option value="daily">日报（按日汇总，可改日期）</option>
+            <option value="weekly">周报（近 7 天，可改日期）</option>
+            <option value="custom">自定义时间段</option>
+            <option value="device">设备报告（单台设备）</option>
+            <option value="alert">告警分析（最近告警 + AI 解读）</option>
+          </select>
+        </label>
+        <label class="fld" id="rgDaysFld" style="display:none"><span>统计天数</span>
+          <select id="rgDays"><option value="7">近 7 天</option><option value="14">近 14 天</option><option value="30">近 30 天</option></select>
+        </label>
+        <div class="fld" id="rgAIWrap"><span>AI 分析</span>
+          <label class="check" style="height:34px;border:1px solid var(--line);border-radius:10px;padding:0 10px;background:var(--card-2);display:flex"><input type="checkbox" class="ui-sw" id="rgAI"${aiDefault ? ' checked' : ''}><span>在报告正文后附带 AI 分析</span></label>
+        </div>
+      </div>
+      <label class="fld" id="rgDevFld" style="display:none"><span>设备（只能选择已有设备）</span>
+        <select id="rgDevice">${devOpts}</select>
+      </label>
+      <div class="row2" id="rgDateRow">
+        <label class="fld"><span>开始日期（含当天 00:00）</span><input type="date" id="rgFrom"></label>
+        <label class="fld"><span>结束日期（含当天全天）</span><input type="date" id="rgTo"></label>
+      </div>
+      <div id="rgSections">
+        <div class="rg-sec-title">详细内容（至少选一项；AI 分析由上方开关控制）</div>
+        <div class="rg-sec-grid">
+          <label class="check"><input type="checkbox" class="ui-sw" id="rgSecSummary" checked>统计区间与新增日志</label>
+          <label class="check"><input type="checkbox" class="ui-sw" id="rgSecSeverity" checked>级别分布</label>
+          <label class="check"><input type="checkbox" class="ui-sw" id="rgSecDevices" checked>按设备分析（逐台统计）</label>
+          <label class="check"><input type="checkbox" class="ui-sw" id="rgSecRepeats" checked>重复最多的日志</label>
+          <label class="check"><input type="checkbox" class="ui-sw" id="rgSecAlerts" checked>触发的告警</label>
+        </div>
+      </div>
+      <p class="hint-tip" id="rgHint"></p>
+    </div>
+    <div class="actions">
+      <button class="btn ghost" id="rgCancel" type="button">取消</button>
+      <button class="btn" id="rgSubmit" type="button">开始生成</button>
+    </div>`;
+  showMaskEl($('#mask'));
+  const kindEl = $('#rgKind');
+  kindEl.value = kind0;
+  const syncKind = () => {
+    const k = kindEl.value;
+    const isAlert = k === 'alert', isDev = k === 'device';
+    $('#rgDevFld').style.display = isDev ? '' : 'none';
+    $('#rgDaysFld').style.display = isDev ? '' : 'none';
+    $('#rgDateRow').style.display = (isAlert || isDev) ? 'none' : '';
+    $('#rgSections').style.display = (isAlert || isDev) ? 'none' : '';
+    $('#rgAIWrap').style.display = isAlert ? 'none' : '';
+    if (!isAlert && !isDev) {
+      if (k === 'daily') { $('#rgFrom').value = ymd(yest); $('#rgTo').value = ymd(yest); }
+      else if (k === 'weekly') { $('#rgFrom').value = ymd(weekFrom); $('#rgTo').value = ymd(yest); }
+      else if (!$('#rgFrom').value) { $('#rgFrom').value = ymd(yest); $('#rgTo').value = ymd(yest); }
+    }
+    let hint = '';
+    if (k === 'daily') hint = '日报：按所选日期（默认昨天）汇总统计；' + scopeHint();
+    else if (k === 'weekly') hint = `周报：默认近 7 天（${ymd(weekFrom)} ~ ${ymd(yest)}），可修改起止日期；` + scopeHint();
+    else if (k === 'custom') hint = '自定义时间段：按所选起止日期汇总统计；' + scopeHint();
+    else if (k === 'device') hint = '设备报告：汇总该设备近 N 天的统计，并由 AI 给出设备概况、异常与风险、建议动作。';
+    else hint = '告警分析：读取最近 15 条告警记录并结合近 24 小时日志，由 AI 解读原因与处理建议' + (state.aiReady ? '。' : '（当前 AI 尚未就绪：需先在设置里配置并启用模型）。');
+    $('#rgHint').textContent = hint;
+  };
+  syncKind();
+  kindEl.onchange = syncKind;
+  $('#rgCancel').onclick = closeModal;
+  $('#rgSubmit').onclick = async () => {
+    const k = kindEl.value;
+    const btn = $('#rgSubmit');
+    const payload = { action: 'generate', kind: k };
+    if (k === 'device') {
+      const dev = $('#rgDevice').value;
+      if (!dev) { toast('请先选择设备（没有设备时先让设备上报日志）', true); return; }
+      payload.dev = dev;
+      payload.days = Number($('#rgDays').value) || 7;
+    } else if (k === 'alert') {
+      if (!state.aiReady) { toast('告警分析需要 AI 模型：请先在「设置 → AI 分析与报告」配置并启用', true); return; }
+    } else {
+      const from = parseYmdMs($('#rgFrom').value, false);
+      const to = parseYmdMs($('#rgTo').value, true);
+      if (!from || !to) { toast('请选择开始日期与结束日期', true); return; }
+      if (from >= to) { toast('开始日期不能晚于结束日期', true); return; }
+      if (to - from > 366 * 86400000) { toast('时间范围过大（最多 366 天）', true); return; }
+      payload.from = from;
+      payload.to = to;
+      payload.with_ai = $('#rgAI').checked;
+      const inc = [];
+      if ($('#rgSecSummary').checked) inc.push('summary');
+      if ($('#rgSecSeverity').checked) inc.push('severity');
+      if ($('#rgSecDevices').checked) inc.push('devices');
+      if ($('#rgSecRepeats').checked) inc.push('repeats');
+      if ($('#rgSecAlerts').checked) inc.push('alerts');
+      if (!inc.length && !payload.with_ai) { toast('请至少选择一项详细内容，或开启 AI 分析', true); return; }
+      if (!inc.length) inc.push('summary');
+      payload.include = inc;
+    }
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '生成中…';
+    try {
+      const r = await api('reports', payload);
+      closeModal();
+      if (r.warning) toast('已生成报告，但 AI 调用失败：' + r.warning, true);
+      else toast('已生成：' + (r.report && r.report.title ? r.report.title : '报告'));
+      if (state.view === 'reports') loadReports();
+      if (r.report && r.report.id) setTimeout(() => openReport(r.report.id), 230);
+    } catch (e) {
+      toast('生成失败：' + e.message, true);
+      btn.disabled = false;
+      btn.textContent = old;
+    }
+  };
 }
 
 async function fetchAIModels(silent) {
@@ -1243,40 +1746,101 @@ async function loadFnSysStatus() {
   } catch (e) { $('#fnSysHint').textContent = '读取状态失败：' + e.message; }
 }
 
+const ARCH_SHOW_LIMIT = 3;
+
+function archiveRowHtml(f) {
+  return `<div class="arch-row">
+      <div class="arch-name">${esc(f.name)}<span class="fmt">· ${esc(f.format || '')}</span></div>
+      <div class="arch-acts">
+        <button class="btn ghost sm" data-arch-open="${esc(f.name)}" type="button">查看</button>
+        <a class="btn ghost sm" href="api/archive/file?name=${encodeURIComponent(f.name)}" download>下载</a>
+        <button class="btn danger sm" data-arch-del="${esc(f.name)}" type="button">删除</button>
+      </div>
+      <div class="arch-meta">${fmtTime(f.from_ts, true)} → ${fmtTime(f.to_ts, true)} · ${fmtInt(f.rows)} 条 · ${fmtSize(f.size_mb)}</div>
+    </div>`;
+}
+
+function renderArchiveList() {
+  const box = $('#archList');
+  if (!box) return;
+  const all = state.archFiles || [];
+  if (!all.length) {
+    box.innerHTML = '<div class="empty" style="padding:14px 0"><b>还没有归档文件</b>满足条件后会自动生成，也可以点「立即归档」</div>';
+    return;
+  }
+  // 设置页只显示最新的几个，其余在弹窗里查看全部
+  const shown = all.slice(0, ARCH_SHOW_LIMIT);
+  box.innerHTML = shown.map(archiveRowHtml).join('')
+    + (all.length > ARCH_SHOW_LIMIT ? `<div class="arch-foot">
+        <span class="hint-tip">共 ${all.length} 个归档，仅显示最新 ${ARCH_SHOW_LIMIT} 个</span>
+        <button class="btn ghost sm" id="archMore" type="button">查看全部归档（${all.length}）</button>
+      </div>` : '');
+  const more = $('#archMore');
+  if (more) more.onclick = openArchiveModal;
+}
+
+function renderAllArchiveModal() {
+  const all = state.archFiles || [];
+  const box = $('#allArchList');
+  if (!box) return;
+  box.innerHTML = all.length ? all.map(archiveRowHtml).join('') : '<div class="empty">还没有归档文件</div>';
+  const cnt = $('#allArchCount');
+  if (cnt) cnt.textContent = `共 ${all.length} 个 · 按时间倒序 · 仅列出本机归档目录中的文件`;
+}
+
+function openArchiveModal() {
+  $('#modal').className = 'modal wide';
+  $('#modal').innerHTML = `
+    <div style="display:flex;align-items:flex-start;gap:10px">
+      <div style="flex:1;min-width:0"><h3>全部归档</h3><div class="sub" id="allArchCount"></div></div>
+      <button class="modal-close" id="allArchClose" type="button" aria-label="关闭">×</button>
+    </div>
+    <div id="allArchList" class="list arch-modal-list"></div>
+    <div class="actions"><button class="btn ghost" id="allArchClose2" type="button">关闭</button></div>`;
+  showMaskEl($('#mask'));
+  renderAllArchiveModal();
+  $('#allArchClose').onclick = closeModal;
+  $('#allArchClose2').onclick = closeModal;
+  $('#allArchList').addEventListener('click', onArchiveListClick);
+}
+
+async function onArchiveListClick(ev) {
+  const open = ev.target.closest('[data-arch-open]');
+  if (open) { openArchive(open.dataset.archOpen); return; }
+  const btn = ev.target.closest('[data-arch-del]');
+  if (!btn) return;
+  const name = btn.dataset.archDel;
+  if (!(await uiConfirm('删除归档文件 ' + name + '？删除后无法恢复。', '删除'))) return;
+  try {
+    await api('archive', { action: 'delete', name });
+    toast('已删除');
+    await loadArchive();
+    if ($('#allArchList')) renderAllArchiveModal();
+  } catch (e) { toast('删除失败：' + e.message, true); }
+}
+
 async function loadArchive() {
   try {
     const r = await api('archive');
     $('#archHint').textContent = `${r.dir} · 主库 ${fmtSize(r.used_mb)}`;
-    const box = $('#archList');
-    if (!r.files || !r.files.length) {
-      box.innerHTML = '<div class="empty" style="padding:14px 0"><b>还没有归档文件</b>满足条件后会自动生成，也可以点「立即归档」</div>';
-      return;
-    }
-    box.innerHTML = r.files.map(f => `
-      <div class="arch-row">
-        <div class="arch-name">${esc(f.name)}<span class="fmt">· ${esc(f.format || '')}</span></div>
-        <div class="arch-acts">
-          <button class="btn ghost sm" data-arch-open="${esc(f.name)}">查看</button>
-          <a class="btn ghost sm" href="api/archive/file?name=${encodeURIComponent(f.name)}" download>下载</a>
-          <button class="btn danger sm" data-arch-del="${esc(f.name)}">删除</button>
-        </div>
-        <div class="arch-meta">${fmtTime(f.from_ts, true)} → ${fmtTime(f.to_ts, true)} · ${fmtInt(f.rows)} 条 · ${fmtSize(f.size_mb)}</div>
-      </div>`).join('');
+    state.archFiles = r.files || [];
+    renderArchiveList();
   } catch (e) { $('#archHint').textContent = '读取归档失败：' + e.message; }
 }
 
 async function openArchive(name) {
   const box = $('#modal');
+  box.className = 'modal wide';
   box.innerHTML = `
     <h3>归档内容</h3>
-    <div class="sub mono" style="font-size:11.5px">${esc(name)}</div>
+    <div class="sub mono" style="font-size:11px">${esc(name)}</div>
     <div style="display:flex;gap:8px;margin:10px 0 12px">
       <input type="text" id="arQ" placeholder="在归档里搜关键词（留空看最近）" style="flex:1">
-      <button class="btn" id="arGo">查询</button>
+      <button class="btn" id="arGo" type="button">查询</button>
     </div>
     <div id="arList" class="list" style="max-height:52vh;overflow:auto"></div>
-    <div class="actions"><button class="btn ghost" id="arClose">关闭</button></div>`;
-  $('#mask').classList.add('show');
+    <div class="actions"><button class="btn ghost" id="arClose" type="button">关闭</button></div>`;
+  showMaskEl($('#mask'));
   $('#arClose').onclick = closeModal;
 
   const run = async () => {
@@ -1289,11 +1853,11 @@ async function openArchive(name) {
         list.innerHTML = '<div class="empty" style="padding:18px 0"><b>没有匹配的记录</b>换个关键词试试</div>';
         return;
       }
-      list.innerHTML = `<div class="dim" style="font-size:11.5px;padding:4px 6px">共 ${fmtInt(r.total)} 条，显示最近 ${r.logs.length} 条</div>` +
+      list.innerHTML = `<div class="dim" style="font-size:11px;padding:4px 6px">共 ${fmtInt(r.total)} 条，显示最近 ${r.logs.length} 条</div>` +
         r.logs.map(e => `
-          <div class="logline" style="grid-template-columns:96px 110px 60px minmax(0,1fr);gap:8px">
+          <div class="log-row" style="grid-template-columns:118px 110px 54px minmax(0,1fr);cursor:default">
             <div class="time">${fmtTime(e.ts, true)}</div>
-            <div class="host">${esc(e.host || e.ip)}</div>
+            <div class="dev"><span>${esc(e.host || e.ip || '—')}</span></div>
             <div>${sevBadge(e.severity)}</div>
             <div class="msg">${esc(e.msg)}</div>
           </div>`).join('');
@@ -1311,6 +1875,22 @@ async function loadDbInfo() {
     const s = await api('status');
     const st = s.stats || {};
     $('#stDbInfo').textContent = `${fmtSize(st.db_size_mb)} · ${fmtInt(st.rows)} 条 · 丢弃 ${fmtInt(st.dropped)}`;
+  } catch (e) { /* ignore */ }
+}
+
+// 侧栏底部的存储 / 速率：无论从哪个页进入都先填上
+async function refreshSideStatus() {
+  try {
+    const o = await api('overview');
+    const pct = o.max_db_mb > 0 ? Math.min(100, o.db_size_mb / o.max_db_mb * 100) : 0;
+    const rateEl = $('#sideLiveRate');
+    if (rateEl) rateEl.textContent = o.rate.toFixed(o.rate < 10 ? 1 : 0) + '/s';
+    const st = $('#sideStorageText');
+    if (st) st.textContent = `${fmtSize(o.db_size_mb)} / ${fmtSize(o.max_db_mb)}`;
+    const bar = $('#sideStorageBar');
+    if (bar) bar.style.width = pct.toFixed(1) + '%';
+    const keep = $('#sideStorageKeep');
+    if (keep) keep.textContent = `保留 ${o.retention_days} 天`;
   } catch (e) { /* ignore */ }
 }
 
@@ -1361,7 +1941,8 @@ docker run --log-driver=syslog \\
   const cp = document.createElement('button');
   cp.className = 'cp';
   cp.textContent = '复制';
-  cp.onclick = () => { navigator.clipboard.writeText(code).then(() => toast('已复制')); };
+  cp.type = 'button';
+  cp.onclick = () => { navigator.clipboard.writeText(code).then(() => toast('已复制'), () => toast('复制失败，请手动选择复制', true)); };
   const t = document.createElement('span');
   t.textContent = code;
   pre.appendChild(cp);
@@ -1369,6 +1950,7 @@ docker run --log-driver=syslog \\
 }
 
 async function saveConfig() {
+  const prev = state.cfg || {};
   const c = Object.assign({}, state.cfg, {
     syslog_port: Number($('#cfPort').value) || 514,
     extra_ports: $('#cfExtra').value.split(',').map(s => Number(s.trim())).filter(n => n > 0 && n < 65536),
@@ -1415,17 +1997,17 @@ async function saveConfig() {
   });
   try {
     const r = await api('config', c);
-    state.cfg = c;
     state.clearWebPass = false;
     state.clearSMTPPass = false;
     state.clearAIKey = false;
     const bad = Object.entries(r.status || {}).filter(([, v]) => v !== '监听中');
-    toast(bad.length ? '已保存，但部分通道未启动：' + bad.map(([k, v]) => k + ' ' + v).join('；') : '设置已保存并生效');
+    toast(bad.length ? '已保存，但部分通道未启动：' + bad.map(([k, v]) => k + ' ' + v).join('；') : '设置已保存并生效', bad.length > 0);
     // 直连账密变更后浏览器缓存的旧 Basic 凭据会失效，刷新页面重新走认证（网关访问则无影响）
     const userNow = ($('#cfUser').value || '').trim() || 'admin';
     const directNow = $('#cfWebDirect') ? $('#cfWebDirect').checked : true;
-    const directWas = state.cfg ? (state.cfg.web_direct_enable !== false) : true;
-    const credsChanged = !!$('#cfPass').value.trim() || state.clearWebPass === true || userNow !== ((state.cfg && state.cfg.web_user) || 'admin');
+    const directWas = prev.web_direct_enable !== false;
+    const credsChanged = !!$('#cfPass').value.trim() || state.clearWebPass === true || userNow !== ((prev && prev.web_user) || 'admin');
+    state.cfg = c;
     if (directNow !== directWas && !directNow) {
       setTimeout(() => location.reload(), 900);
       return;
@@ -1462,13 +2044,21 @@ function uiDialog(opt) {
         ${opt.body ? `<div class="sub" style="white-space:pre-wrap">${esc(opt.body)}</div>` : ''}
         <div class="form-rows">${inputs}</div>
         <div class="actions">
-          <button class="btn ghost" data-act="cancel">取消</button>
-          <button class="btn ${opt.danger ? 'danger' : ''}" data-act="ok">${esc(opt.okText || '确定')}</button>
+          <button class="btn ghost" data-act="cancel" type="button">取消</button>
+          <button class="btn ${opt.danger ? 'danger' : ''}" data-act="ok" type="button">${esc(opt.okText || '确定')}</button>
         </div>
       </div>`;
     document.body.appendChild(wrap);
 
-    const close = v => { wrap.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+    let closed = false;
+    const close = v => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKey);
+      wrap.classList.add('closing');
+      setTimeout(() => wrap.remove(), 190);
+      resolve(v);
+    };
     const onKey = e => {
       if (e.key === 'Escape') close(null);
       if (e.key === 'Enter' && fields.length) {
@@ -1492,11 +2082,8 @@ function uiDialog(opt) {
     const first = wrap.querySelector('input, select');
     if (first) {
       first.focus();
-      // <select> 没有 select() 方法，之前直接调用会抛异常，
-      // 把 openDownload 里的 await 打断 → 表现就是"点了没反应"
       if (typeof first.select === 'function') first.select();
-    }
-    else wrap.querySelector('button[data-act="ok"]').focus();
+    } else wrap.querySelector('button[data-act="ok"]').focus();
   });
 }
 
@@ -1566,252 +2153,6 @@ async function openDownload(opt) {
   startDownload('api/logs/export?' + p.toString());
 }
 
-/* ---------------- 事件绑定 ---------------- */
-
-function bindEvents() {
-  $('#nav').onclick = ev => {
-    const b = ev.target.closest('button[data-view]');
-    if (b) showView(b.dataset.view);
-  };
-  $('#themeBtn').onclick = () =>
-    applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
-  $('#refreshBtn').onclick = () => showView(state.view);
-  if ($('#aiAskBtn')) $('#aiAskBtn').onclick = () => openAIChat();
-
-  $('#rangeSeg').onclick = ev => {
-    const b = ev.target.closest('button[data-range]');
-    if (!b) return;
-    $$('#rangeSeg button').forEach(x => x.classList.toggle('on', x === b));
-    state.range = b.dataset.range;
-    doSearch(true);
-  };
-  $('#sGo').onclick = () => doSearch(true);
-  $('#sQ').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(true); });
-  $('#sHost').onchange = () => doSearch(true);
-  $('#sSev').onchange = () => doSearch(true);
-  $('#sRegex').onchange = () => doSearch(true);
-  $('#sMore').onclick = () => doSearch(false);
-  $('#sExport').onclick = () => {
-    const p = new URLSearchParams(searchQS());
-    p.delete('range'); // 范围在弹窗里选
-    openDownload({
-      title: '下载当前筛选结果',
-      sub: '按现在的设备/级别/关键词筛选导出',
-      base: p.toString(),
-      splitDefault: false,
-      range: state.range,
-    });
-  };
-
-  $('#liveApply').onclick = startLive;
-  $('#liveQ').addEventListener('keydown', e => { if (e.key === 'Enter') startLive(); });
-  $('#liveHost').onchange = startLive;
-  $('#liveSev').onchange = startLive;
-  $('#livePause').onclick = e => {
-    state.livePaused = !state.livePaused;
-    e.currentTarget.textContent = state.livePaused ? '继续' : '暂停';
-    e.currentTarget.classList.toggle('danger', state.livePaused);
-  };
-  $('#liveClear').onclick = () => { $('#liveList').innerHTML = ''; state.liveCount = 0; };
-
-  // 小屏侧栏改抽屉：汉堡打开、点遮罩或切页收起
-  const sideEl = $('.side');
-  const maskEl = $('#sideMask');
-  function setDrawer(open) {
-    if (!sideEl) return;
-    sideEl.classList.toggle('open', open);
-    if (maskEl) maskEl.classList.toggle('show', open);
-  }
-  const navToggle = $('#navToggle');
-  if (navToggle) navToggle.onclick = () => setDrawer(!sideEl.classList.contains('open'));
-  if (maskEl) maskEl.onclick = () => setDrawer(false);
-  $$('#nav button').forEach(b => b.addEventListener('click', () => setDrawer(false)));
-  window.addEventListener('resize', () => {
-    if (window.innerWidth > 720) setDrawer(false);
-  });
-
-  $('#devDownloadAll').onclick = () => openDownload({
-    title: '下载全部日志',
-    sub: '默认按设备拆分，打包成一个 ZIP；每台设备一个文件，文件名是「设备名_起_止」',
-    splitDefault: true,
-    range: '',
-  });
-  $('#devClearAll').onclick = async () => {
-    if (!(await uiConfirm('清空全部日志与设备记录？该操作不可恢复。', '清空'))) return;
-    maintenance('clear');
-  };
-
-  $('#ruleNew').onclick = () => openRuleModal(null);
-  $('#alertsBtn').onclick = loadAlerts;
-  $('#alertsAIAnalyze').onclick = () => analyzeRecentAlerts();
-  $('#alertList').addEventListener('click', ev => {
-    const b = ev.target.closest('[data-alert-ai]');
-    if (b) analyzeAlert(b);
-  });
-  $('#aiTestBtn').onclick = aiTest;
-  $('#aiModelsBtn').onclick = () => fetchAIModels(false);
-  $('#cfAIProvider').onchange = () => applyAIProvider($('#cfAIProvider').value);
-  $('#cfAIBase').addEventListener('input', () => { $('#cfAIProvider').value = inferAIProvider($('#cfAIBase').value); });
-  $('#cfAIModelPick').onchange = () => {
-    const v = $('#cfAIModelPick').value;
-    if (v) $('#cfAIModel').value = v;
-  };
-  $('#cfAIKeyClear').onclick = async () => {
-    if (!(await uiConfirm('清除已保存的 AI API Key？本地模型不需要 Key。', '清除'))) return;
-    state.clearAIKey = true;
-    saveConfig();
-  };
-  $('#auClear').onclick = async () => {
-    if (!(await uiConfirm('清空 AI 用量统计？只清统计，不删除日志和报告。', '清空'))) return;
-    try {
-      await api('ai/usage', { action: 'clear' });
-      toast('用量统计已清空');
-      loadAIUsage();
-    } catch (e) { toast('清空失败：' + e.message, true); }
-  };
-  const repCombo = initCombo('repDeviceCombo', updateRepDeviceBtn);
-  if (repCombo) combos.repDevice = repCombo;
-  const scopeCombo = initCombo('repScopeCombo');
-  if (scopeCombo) combos.repScope = scopeCombo;
-  $('#repDeviceBtn').onclick = async () => {
-    const devs = combos.repDevice ? combos.repDevice.values() : [];
-    if (!devs.length) { toast('请先从下拉框选择设备（可多选）', true); return; }
-    const btn = $('#repDeviceBtn');
-    btn.disabled = true;
-    let ok = 0, last = null, failMsg = '';
-    try {
-      for (let i = 0; i < devs.length; i++) {
-        btn.textContent = devs.length > 1 ? `生成中 ${i + 1}/${devs.length}…` : '生成中…';
-        try {
-          const r = await api('reports', { action: 'generate', kind: 'device', dev: devs[i] });
-          ok++;
-          last = r.report;
-        } catch (e) { failMsg = e.message; }
-      }
-      if (ok) {
-        toast(devs.length > 1 ? `已生成 ${ok}/${devs.length} 份设备报告` : '已生成：' + last.title, !!failMsg);
-        loadReports();
-        if (last && last.id) openReport(last.id);
-      } else {
-        toast('生成失败：' + (failMsg || '未知错误'), true);
-      }
-    } finally {
-      btn.disabled = false;
-      updateRepDeviceBtn();
-    }
-  };
-  $('#repDaily').onclick = () => generateReport('daily');
-  $('#repWeekly').onclick = () => generateReport('weekly');
-  $('#repAlerts').onclick = () => analyzeRecentAlerts();
-  $('#repList').addEventListener('click', async ev => {
-    const v = ev.target.closest('[data-rep-view]');
-    if (v) { openReport(Number(v.dataset.repView)); return; }
-    const d = ev.target.closest('[data-rep-del]');
-    if (!d) return;
-    if (!(await uiConfirm('删除这份报告？', '删除'))) return;
-    try {
-      await api('reports', { action: 'delete', id: Number(d.dataset.repDel) });
-      toast('已删除');
-      loadReports();
-    } catch (e) { toast('删除失败：' + e.message, true); }
-  });
-  $('#alertsClear').onclick = async () => {
-    await api('alerts', undefined, 'DELETE');
-    loadAlerts();
-  };
-
-  $('#cfSave').onclick = saveConfig;
-  $('#cfReload').onclick = loadConfig;
-  // 服务端重新生成 Token，明文只在这次响应里给一次
-  $('#cfTokenNew').onclick = async () => {
-    if (!(await uiConfirm('重置后旧 Token 立即失效，需要把新的填回各设备。继续？', '重置'))) return;
-    try {
-      const r = await api('config/token', {});
-      const inp = $('#cfToken');
-      inp.readOnly = false;
-      inp.value = r.token || '';
-      inp.focus();
-      inp.select();
-      state.cfg = Object.assign({}, state.cfg, { ingest_token: r.token });
-      renderIngestCode();
-      toast('已生成新 Token，请立即复制（离开页面后只显示掩码）');
-    } catch (e) { toast('重置失败：' + e.message, true); }
-  };
-  $('#cfToken').addEventListener('input', renderIngestCode);
-
-  $('#cfPassClear').onclick = async () => {
-    if (!(await uiConfirm('随机重置直连访问密码？旧密码立即失效，重置后的随机密码不会显示；如需继续使用直连地址，请随后在密码框填写新密码并保存。', '随机重置'))) return;
-    state.clearWebPass = true;
-    saveConfig();
-  };
-  $('#ingTabs').onclick = ev => {
-    const b = ev.target.closest('button[data-tab]');
-    if (!b) return;
-    state.ingTab = b.dataset.tab;
-    $$('#ingTabs button').forEach(x => x.classList.toggle('on', x === b));
-    renderIngestCode();
-  };
-
-  $('#fnSysSyncBtn').onclick = async () => {
-    const btn = $('#fnSysSyncBtn'), label = btn.textContent;
-    btn.disabled = true; btn.textContent = '同步中…';
-    try {
-      const r = await api('fnos-syslog', { action: 'sync' });
-      if (r.ok) {
-        toast(r.imported > 0 ? `已同步 ${fmtInt(r.imported)} 条系统日志` : '没有新的系统日志');
-        $('#fnSysMsg').textContent = r.imported > 0 ? `本次新增 ${fmtInt(r.imported)} 条` : '没有新记录';
-      } else {
-        toast('同步失败：' + (r.error || '未知错误'), true);
-        $('#fnSysMsg').textContent = '同步失败：' + (r.error || '');
-      }
-      loadFnSysStatus();
-    } catch (e) { toast('同步失败：' + e.message, true); $('#fnSysMsg').textContent = '同步失败：' + e.message; }
-    finally { btn.disabled = false; btn.textContent = label; }
-  };
-  $('#archReload').onclick = loadArchive;
-  $('#archRun').onclick = async () => {
-    try {
-      const r = await api('archive', { action: 'run' });
-      const res = r.result || {};
-      if (!res.ran) toast(res.reason || '没有满足条件的日志，未生成归档');
-      else toast(`已归档 ${fmtInt(res.rows)} 条（${res.file}，${fmtSize(res.freed_mb)}）`);
-      loadArchive();
-      loadDbInfo();
-    } catch (e) { toast('归档失败：' + e.message, true); }
-  };
-  $('#archList').addEventListener('click', async ev => {
-    const open = ev.target.closest('[data-arch-open]');
-    if (open) { openArchive(open.dataset.archOpen); return; }
-    const btn = ev.target.closest('[data-arch-del]');
-    if (!btn) return;
-    const name = btn.dataset.archDel;
-    if (!(await uiConfirm('删除归档文件 ' + name + '？删除后无法恢复。', '删除'))) return;
-    try {
-      await api('archive', { action: 'delete', name });
-      toast('已删除');
-      loadArchive();
-    } catch (e) { toast('删除失败：' + e.message, true); }
-  });
-
-  $('#mntPrune').onclick = () => maintenance('prune');
-  $('#mntVacuum').onclick = () => maintenance('vacuum');
-  $('#mntClear').onclick = async () => {
-    if (!(await uiConfirm('确定清空全部日志与设备记录？该操作不可恢复。', '清空'))) return;
-    maintenance('clear');
-  };
-
-  $('#mask').addEventListener('click', e => { if (e.target.id === 'mask') closeModal(); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
-  // 外部链接：飞牛桌面 iframe 里 target=_blank 可能被沙箱拦截，统一用 window.open，失败再退回当前窗口
-  document.addEventListener('click', e => {
-    const a = e.target.closest('a[data-ext]');
-    if (!a) return;
-    e.preventDefault();
-    const w = window.open(a.href, '_blank');
-    if (!w) window.location.href = a.href;
-  });
-}
-
 async function maintenance(action) {
   try {
     const r = await api('maintenance', { action });
@@ -1823,7 +2164,10 @@ async function maintenance(action) {
 
 /* ---------------- 问 AI：日志排错对话 ---------------- */
 const AI_CHAT_MAX_LOGS = 10;
-const AI_CHAT_WELCOME = '我是日志排错助手。可以问我某台设备为什么报错；在左侧**勾选对应日志**加入对话后，我会结合日志内容分析原因并给出排查建议。';
+const AI_CHAT_WELCOME = '我是**日志排错助手**。可以问我某台设备为什么报错；在左侧**勾选对应日志**加入对话后，我会结合日志内容分析原因并给出排查建议。';
+const AI_HIST_KEY = 'fnlogs-ai-history';
+const AI_HIST_MAX = 30;
+let aiHistOpen = false;
 
 function chatNormLog(l) {
   return {
@@ -1839,7 +2183,7 @@ function chatNormLog(l) {
 
 function chatLogChipLabel(l) {
   const dev = l.host || l.ip || '未知设备';
-  return `${fmtTime(l.ts)} ${dev}${l.app ? ' · ' + l.app : ''}`;
+  return `${fmtTime(l.ts, true)} ${dev}${l.app ? ' · ' + l.app : ''}`;
 }
 
 function chatDeviceOptions(selected) {
@@ -1873,116 +2217,33 @@ async function openAIChat(opts = {}) {
     prefill: opts.question || '',
     pickerLoading: true,
     pickerError: '',
+    convId: null,
   };
-  const modelHint = state.aiReady
-    ? `模型：${esc(state.aiModel || '已配置')} · 可勾选日志一起分析`
-    : '尚未配置 AI 模型 · 请到「设置 → AI 分析 与 报告」配置';
-  const modal = $('#modal');
-  modal.className = 'modal ai-modal';
-  modal.innerHTML = `
-    <div class="ai-head">
-      <div class="ai-head-title">
-        <div class="ai-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3a7 7 0 0 0-4.2 12.6c.5.4.7 1 .7 1.6v.3h7v-.3c0-.6.2-1.2.7-1.6A7 7 0 0 0 12 3Z" stroke-linejoin="round"/><path d="M9.6 20h4.8M10.5 22h3" stroke-linecap="round"/><path d="M9.7 10.2c.2-1 1.1-1.7 2.1-1.7 1.3 0 2.2.8 2.2 1.9 0 1-.6 1.5-1.3 2-.5.3-.7.6-.7 1.2" stroke-linecap="round"/></svg></div>
-        <div>
-          <h3>问 AI · 日志排错助手</h3>
-          <div class="sub" id="aiSub">${modelHint}</div>
-        </div>
-      </div>
-      <div class="ai-head-actions">
-        <button class="btn ghost sm" id="aiNewChat" type="button" title="清空当前对话（保留已选日志）">新对话</button>
-        <button class="ai-close" id="aiCloseBtn" type="button" aria-label="关闭">×</button>
-      </div>
-    </div>
-    <div class="ai-body">
-      <aside class="ai-side">
-        <div class="ai-side-head"><b>选择日志</b><span class="hint">勾选加入对话，最多 ${AI_CHAT_MAX_LOGS} 条</span></div>
-        <div class="ai-filters">
-          <select id="aiPickDev" title="按设备筛选">${chatDeviceOptions(state.aiChat.device)}</select>
-          <select id="aiPickSev" title="按级别筛选">
-            <option value="0,1,2,3">错误及以上</option>
-            <option value="0,1,2,3,4">警告及以上</option>
-            <option value="">全部级别</option>
-            <option value="3">仅错误</option>
-          </select>
-          <div class="ai-qrow">
-            <input type="text" id="aiPickQ" placeholder="筛选关键词…" autocomplete="off">
-            <button class="btn ghost sm" id="aiPickRefresh" type="button">刷新</button>
-          </div>
-        </div>
-        <div class="ai-log-list" id="aiLogList"></div>
-      </aside>
-      <section class="ai-chat">
-        <div class="ai-attached" id="aiAttached"></div>
-        <div class="ai-msgs" id="aiMsgs"></div>
-        <div class="ai-composer">
-          <textarea id="aiInput" rows="2" placeholder="描述设备报错现象，或直接提问…（Enter 发送，Shift+Enter 换行）"></textarea>
-          <button class="btn ai-send" id="aiSend" type="button">发送</button>
-        </div>
-      </section>
-    </div>`;
-  $('#mask').classList.add('show', 'chat');
-  bindAIChatEvents();
+  const c = state.aiChat;
+  $('#aiSub').textContent = state.aiReady
+    ? `模型：${state.aiModel || '已配置'} · 可勾选日志一起分析`
+    : '尚未配置 AI 模型 · 请到「设置 → AI 分析与报告」配置';
+  $('#aiDev').innerHTML = chatDeviceOptions(c.device);
+  $('#aiDev').value = c.device;
+  if ($('#aiDev').value !== c.device) { c.device = ''; $('#aiDev').value = ''; }
+  $('#aiSev').value = c.sev;
+  if ($('#aiSev').value !== c.sev) { c.sev = $('#aiSev').value; }
+  $('#aiQ').value = '';
+  $('#aiInput').value = c.prefill;
+  closeAIHistory();
+  showMaskEl($('#aiMask'));
   renderChatAll();
   loadChatLogs();
-  if (state.aiChat.prefill) $('#aiInput').value = state.aiChat.prefill;
   setTimeout(() => {
     const inp = $('#aiInput');
-    if (inp) { inp.focus(); if (state.aiChat && state.aiChat.prefill) { inp.setSelectionRange(inp.value.length, inp.value.length); } autoGrowChatInput(); }
+    if (inp) { inp.focus(); if (c.prefill) inp.setSelectionRange(inp.value.length, inp.value.length); autoGrowChatInput(); }
   }, 60);
 }
 
-function bindAIChatEvents() {
-  const c = state.aiChat;
-  if (!c) return;
-  const qIf = (id, ev, fn) => { const el = $('#' + id); if (el) el.addEventListener(ev, fn); };
-  qIf('aiCloseBtn', 'click', () => closeModal());
-  qIf('aiNewChat', 'click', () => {
-    if (c.loading) { toast('AI 正在回复中，请稍候…', true); return; }
-    c.history = [];
-    renderChatMessages();
-    toast('已开始新对话（已选日志保留）');
-    if ($('#aiInput')) $('#aiInput').focus();
-  });
-  qIf('aiPickDev', 'change', ev => { c.device = ev.target.value; loadChatLogs(); });
-  qIf('aiPickSev', 'change', ev => { c.sev = ev.target.value; loadChatLogs(); });
-  qIf('aiPickRefresh', 'click', () => { c.q = ($('#aiPickQ') || {}).value || ''; loadChatLogs(); });
-  qIf('aiPickQ', 'keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); c.q = ev.target.value; loadChatLogs(); } });
-  qIf('aiLogList', 'change', ev => {
-    const cb = ev.target.closest('input[data-ai-pick]');
-    if (!cb) return;
-    const id = Number(cb.dataset.aiPick);
-    const log = c.picker.find(x => x.id === id);
-    if (log) toggleChatLog(log, cb.checked);
-  });
-  qIf('aiAttached', 'click', ev => {
-    const b = ev.target.closest('[data-ai-unattach]');
-    if (!b) return;
-    removeChatLog(Number(b.dataset.aiUnattach));
-  });
-  qIf('aiMsgs', 'click', ev => {
-    if (!ev.target.closest('#aiGoSettings')) return;
-    closeModal();
-    showView('settings');
-    setTimeout(() => {
-      const card = Array.from(document.querySelectorAll('#view-settings .card')).find(x => {
-        const h = x.querySelector('h3');
-        return h && h.textContent.includes('AI 分析');
-      });
-      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 350);
-  });
-  qIf('aiSend', 'click', sendAIChat);
-  const inp = $('#aiInput');
-  if (inp) {
-    inp.addEventListener('input', () => { autoGrowChatInput(); updateChatSending(); });
-    inp.addEventListener('keydown', ev => {
-      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
-        ev.preventDefault();
-        sendAIChat();
-      }
-    });
-  }
-  updateChatSending();
+function closeAIChat() {
+  if (state.aiChat && state.aiChat.loading) { toast('AI 正在回复中，请稍候…', true); return; }
+  closeAIHistory();
+  hideMaskEl($('#aiMask'));
 }
 
 function autoGrowChatInput() {
@@ -2074,20 +2335,22 @@ function renderChatLogs() {
     return;
   }
   if (!c.picker.length) {
-    box.innerHTML = '<div class="empty">当前筛选条件下没有日志<br>可切换级别 / 设备或清空关键词</div>';
+    box.innerHTML = '<div class="empty"><b>没有匹配的日志</b>可切换级别 / 设备或清空关键词</div>';
     return;
   }
+  const aiOld = box.scrollTop;
   box.innerHTML = c.picker.map(l => {
     const on = c.attached.some(x => x.id === l.id);
     const dev = l.host || l.ip || '未知设备';
     return `<label class="ai-log-item${on ? ' on' : ''}">
       <input type="checkbox" data-ai-pick="${l.id}"${on ? ' checked' : ''}>
       <div class="ai-log-main">
-        <div class="ai-log-top">${sevBadge(l.severity)}<span class="ai-log-host">${esc(dev)}</span><span class="ai-log-time">${fmtTime(l.ts, true)}</span></div>
+        <div class="ai-log-top">${sevBadge(l.severity)}<span class="devn">${esc(dev)}</span><span class="tm">${fmtTime(l.ts, true)}</span></div>
         <div class="ai-log-msg" title="${esc(l.msg)}">${l.app ? `<b>[${esc(l.app)}]</b> ` : ''}${esc(l.msg)}</div>
       </div>
     </label>`;
   }).join('');
+  box.scrollTop = aiOld;
 }
 
 function renderChatAttached() {
@@ -2095,7 +2358,7 @@ function renderChatAttached() {
   const box = $('#aiAttached');
   if (!c || !box) return;
   if (!c.attached.length) {
-    box.innerHTML = `<span class="ai-att-empty">尚未选择日志：可在左侧勾选报错日志加入对话（可选，最多 ${AI_CHAT_MAX_LOGS} 条）</span>`;
+    box.innerHTML = `<span class="ai-att-empty">尚未选择日志：可在左侧勾选对应日志加入对话（可选，最多 ${AI_CHAT_MAX_LOGS} 条）</span>`;
     return;
   }
   box.innerHTML = `<span class="ai-att-label">已加入对话 ${c.attached.length}/${AI_CHAT_MAX_LOGS}</span>` + c.attached.map(l =>
@@ -2106,12 +2369,17 @@ function renderChatMessages() {
   const c = state.aiChat;
   const box = $('#aiMsgs');
   if (!c || !box) return;
-  let html = `<div class="ai-msg assistant"><div class="ai-avatar">AI</div><div class="ai-bubble md">${mdToHtml(AI_CHAT_WELCOME)}${state.aiReady ? '' : '<div class="ai-warn">当前未配置或未启用 AI 模型，请先到设置里配置。<button class="btn ghost sm" id="aiGoSettings" type="button">去设置</button></div>'}</div></div>`;
+  let html = `<div class="ai-msg assistant"><div class="ai-avatar">AI</div><div class="ai-bubble md">${mdToHtml(AI_CHAT_WELCOME)}${state.aiReady ? '' : '<div class="ai-warn">当前未配置或未启用 AI 模型，请先到设置里配置。<button class="btn ghost sm" id="aiGoSettings" type="button">去设置</button></div>'}
+    <div class="ai-suggest">
+      <button type="button" data-ai-suggest="这台设备为什么一直报错？">这台设备为什么一直报错？</button>
+      <button type="button" data-ai-suggest="帮我按严重程度总结选中的日志">总结选中的日志</button>
+      <button type="button" data-ai-suggest="给出可以立刻执行的排查步骤">给出排查步骤</button>
+    </div></div></div>`;
   for (const m of c.history) {
     if (m.role === 'user') {
       const att = (m.attach || []).map(l =>
         `<span class="ai-mini-chip" title="${esc(l.msg)}">${esc(chatLogChipLabel(l))}</span>`).join('');
-      html += `<div class="ai-msg user"><div class="ai-bubble">${esc(m.content)}${att ? `<div class="ai-msg-logs">${att}</div>` : ''}</div></div>`;
+      html += `<div class="ai-msg user"><div class="ai-bubble">${esc(m.content)}${att ? `<div class="ai-mini-chips">${att}</div>` : ''}</div></div>`;
     } else if (m.role === 'assistant') {
       html += `<div class="ai-msg assistant${m.error ? ' err' : ''}"><div class="ai-avatar">AI</div><div class="ai-bubble md">${mdToHtml(m.content)}</div></div>`;
     }
@@ -2127,7 +2395,7 @@ async function sendAIChat() {
   const c = state.aiChat;
   if (!c || c.loading) return;
   if (!state.aiReady) {
-    toast('请先在「设置 → AI 分析 与 报告」配置并启用 AI 模型', true);
+    toast('请先在「设置 → AI 分析与报告」配置并启用 AI 模型', true);
     return;
   }
   const inp = $('#aiInput');
@@ -2155,6 +2423,7 @@ async function sendAIChat() {
   } finally {
     if (state.aiChat === c) {
       c.loading = false;
+      persistAIHistory();
       updateChatSending();
       renderChatMessages();
       const box = $('#aiInput');
@@ -2163,8 +2432,445 @@ async function sendAIChat() {
   }
 }
 
+/* ---------- AI 历史对话（保存在本机浏览器 localStorage） ---------- */
+
+function loadAIHistory() {
+  try {
+    const v = JSON.parse(localStorage.getItem(AI_HIST_KEY) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch (e) { return []; }
+}
+function saveAIHistory(list) {
+  try { localStorage.setItem(AI_HIST_KEY, JSON.stringify(list.slice(0, AI_HIST_MAX))); } catch (e) { /* 存满/隐身模式忽略 */ }
+}
+function histTime(ts) {
+  const d = new Date(ts), n = new Date();
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.toDateString() === n.toDateString() ? `今天 ${hm}` : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+}
+function slimLog(l) {
+  return { id: l.id, ts: l.ts, host: l.host, ip: l.ip, app: l.app, severity: l.severity, msg: l.msg };
+}
+function persistAIHistory() {
+  const c = state.aiChat;
+  if (!c || !c.history.length) return;
+  if (!c.convId) c.convId = Date.now();
+  const list = loadAIHistory();
+  const first = c.history.find(m => m.role === 'user');
+  const rec = {
+    id: c.convId, ts: Date.now(),
+    title: ((first && first.content) || '新对话').replace(/\s+/g, ' ').slice(0, 46),
+    history: c.history.map(m => ({ role: m.role, content: m.content, attach: (m.attach || []).map(slimLog) })),
+    attached: c.attached.map(slimLog),
+    device: c.device || '',
+  };
+  const i = list.findIndex(x => x.id === rec.id);
+  if (i >= 0) list.splice(i, 1, rec); else list.unshift(rec);
+  list.sort((a, b) => b.ts - a.ts);
+  saveAIHistory(list);
+  if (aiHistOpen) renderAIHistory();
+}
+function renderAIHistory() {
+  const panel = $('#aiHistPanel');
+  if (!panel) return;
+  const c = state.aiChat;
+  const list = loadAIHistory();
+  panel.innerHTML = `<div class="ai-hist-head"><b>历史对话</b><span>共 ${list.length} 条 · 仅保存在本机浏览器</span>${list.length ? '<button type="button" class="ai-hist-clear" id="aiHistClear">清空</button>' : ''}</div>` +
+    (list.length ? list.map(r => `
+      <div class="ai-hist-item${c && c.convId === r.id ? ' on' : ''}" data-hist="${r.id}" role="option">
+        <div class="ai-hist-main"><b>${esc(r.title || '新对话')}</b><small>${histTime(r.ts)} · ${(r.history || []).length} 条消息${r.attached && r.attached.length ? ' · 附 ' + r.attached.length + ' 条日志' : ''}</small></div>
+        <button type="button" class="ai-hist-del" data-hist-del="${r.id}" title="删除这条记录">×</button>
+      </div>`).join('')
+      : '<div class="ai-hist-empty">还没有历史对话<br>发送一次对话后会自动保存在本机浏览器</div>');
+  panel.querySelectorAll('.ai-hist-item').forEach(el => el.onclick = ev => {
+    if (ev.target.closest('.ai-hist-del')) return;
+    loadAIHistoryRecord(Number(el.dataset.hist));
+  });
+  panel.querySelectorAll('.ai-hist-del').forEach(b => b.onclick = ev => {
+    ev.stopPropagation();
+    saveAIHistory(loadAIHistory().filter(r => r.id !== Number(b.dataset.histDel)));
+    renderAIHistory();
+    toast('已删除这条历史对话');
+  });
+  const clr = $('#aiHistClear');
+  if (clr) clr.onclick = () => {
+    if (!loadAIHistory().length) return;
+    saveAIHistory([]);
+    renderAIHistory();
+    toast('已清空历史对话');
+  };
+}
+function loadAIHistoryRecord(id) {
+  const c = state.aiChat;
+  if (!c) return;
+  if (c.loading) { toast('AI 正在回复中，请稍候…', true); return; }
+  const rec = loadAIHistory().find(r => r.id === id);
+  if (!rec) return;
+  c.history = (rec.history || []).map(m => ({
+    role: m.role, content: m.content,
+    attach: (m.attach || []).map(chatNormLog).filter(x => x.id),
+  }));
+  c.attached = (rec.attached || []).map(chatNormLog).filter(x => x.id).slice(0, AI_CHAT_MAX_LOGS);
+  c.device = rec.device || '';
+  const devSel = $('#aiDev');
+  if (devSel) {
+    if (!Array.from(devSel.options).some(o => o.value === c.device)) c.device = '';
+    devSel.value = c.device;
+  }
+  c.convId = rec.id;
+  closeAIHistory();
+  renderChatAll();
+  toast('已载入历史对话，可继续追问');
+}
+function closeAIHistory() {
+  aiHistOpen = false;
+  const p = $('#aiHistPanel');
+  if (p) p.classList.remove('show');
+  const b = $('#aiHistBtn');
+  if (b) b.classList.remove('soft');
+}
+
+/* ---------------- 事件绑定 ---------------- */
+
+function bindEvents() {
+  $('#themeBtn').onclick = () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  $('#refreshBtn').onclick = () => { showView(state.view); toast('已刷新'); };
+  $('#menuBtn').onclick = openSide;
+  $('#sideMask').onclick = closeSide;
+  if ($('#sideCollapseBtn')) $('#sideCollapseBtn').onclick = () => applySideCollapsed(!document.querySelector('.app').classList.contains('collapsed'));
+
+  $('#nav').onclick = ev => {
+    const b = ev.target.closest('button[data-view]');
+    if (b) showView(b.dataset.view);
+  };
+  $('#quickSearch').onclick = () => { showView('search'); setTimeout(() => $('#sQ').focus(), 180); };
+
+  // 概览
+  $$('[data-ai-open]').forEach(b => b.onclick = () => openAIChat({}));
+  if ($('#ovGoRules')) $('#ovGoRules').onclick = () => showView('rules');
+
+  // 实时
+  $('#liveApply') && ($('#liveApply').onclick = startLive);
+  $('#liveHost').onchange = () => { if (state.view === 'live') startLive(); };
+  $('#liveSev').onchange = () => { if (state.view === 'live') startLive(); };
+  $('#liveQ').addEventListener('keydown', e => { if (e.key === 'Enter') startLive(); });
+  $('#livePause').onclick = e => {
+    state.livePaused = !state.livePaused;
+    e.currentTarget.textContent = state.livePaused ? '继续' : '暂停';
+    if (state.livePaused) {
+      stopLive();
+      $('#liveRate').textContent = '已暂停 · 新日志暂不拉取';
+      toast('已暂停实时日志');
+    } else {
+      $('#liveRate').textContent = 'SSE 事件流';
+      startLive();
+      toast('已继续接收实时日志');
+    }
+  };
+  $('#liveClear').onclick = () => { $('#liveFeed').innerHTML = ''; state.liveCount = 0; updateLiveCount(); };
+  window.addEventListener('resize', () => { if (window.innerWidth > 820) closeSide(); });
+
+  // 搜索
+  $('#rangeSeg').onclick = ev => {
+    const b = ev.target.closest('button[data-range]');
+    if (!b) return;
+    $$('#rangeSeg button').forEach(x => x.classList.toggle('on', x === b));
+    state.range = b.dataset.range;
+    doSearch(true);
+  };
+  $('#sGo').onclick = () => doSearch(true);
+  $('#sQ').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(true); });
+  $('#sHost').onchange = () => doSearch(true);
+  $('#sSev').onchange = () => doSearch(true);
+  $('#sRegex').onchange = () => doSearch(true);
+  $('#sMore').onclick = () => doSearch(false);
+  $('#sExport').onclick = () => {
+    const p = new URLSearchParams(searchQS());
+    p.delete('range'); // 范围在弹窗里选
+    p.delete('regex'); // 正则不作为导出参数
+    openDownload({
+      title: '下载当前筛选结果',
+      sub: '按现在的设备/级别/关键词筛选导出',
+      base: p.toString(),
+      splitDefault: false,
+      range: state.range,
+    });
+  };
+
+  // 设备
+  $('#deviceGrid').addEventListener('click', onDeviceAction);
+  $('#devRefresh').onclick = () => { loadDevices(); toast('已刷新'); };
+  $('#devDownloadAll').onclick = () => openDownload({
+    title: '下载全部日志',
+    sub: '默认按设备拆分，打包成一个 ZIP；每台设备一个文件，文件名是「设备名_起_止」',
+    splitDefault: true,
+    range: '',
+  });
+  $('#devClearAll').onclick = async () => {
+    if (!(await uiConfirm('清空全部日志与设备记录？该操作不可恢复。', '清空'))) return;
+    maintenance('clear');
+  };
+
+  // 规则 & 告警
+  $('#ruleNew').onclick = () => openRuleModal(null);
+  $('#ruleList').addEventListener('click', ev => {
+    if (ev.target.closest('input[data-rule-on]')) return; // click on switch handled by change
+    onRuleListEvent(ev);
+  });
+  $('#ruleList').addEventListener('change', ev => { if (ev.target.closest('input[data-rule-on]')) onRuleListEvent(ev); });
+  $('#alertsBtn').onclick = () => { loadAlerts(); toast('已刷新告警记录'); };
+  $('#alertsAIAnalyze').onclick = () => analyzeRecentAlerts();
+  $('#ruleAIAll').onclick = () => openAIChat({ question: '请帮我分析最近触发过的告警，说明可能原因与处理建议。' });
+  $('#alertsClear').onclick = async () => {
+    if (!(await uiConfirm('清空全部告警记录？规则与日志不受影响。', '清空'))) return;
+    try {
+      await api('alerts', undefined, 'DELETE');
+      toast('告警记录已清空');
+      loadAlerts();
+    } catch (e) { toast('清空失败：' + e.message, true); }
+  };
+  $('#alertList').addEventListener('click', ev => {
+    const b = ev.target.closest('[data-alert-ai]');
+    if (b) analyzeAlert(b);
+  });
+
+  // 报告
+  const repCombo = initCombo('repDeviceCombo', updateRepDeviceBtn);
+  if (repCombo) combos.repDevice = repCombo;
+  const scopeCombo = initCombo('repScopeCombo');
+  if (scopeCombo) combos.repScope = scopeCombo;
+  $('#repDeviceBtn').onclick = async () => {
+    const devs = combos.repDevice ? combos.repDevice.values().filter(Boolean) : [];
+    if (!devs.length) { toast('请先从下拉框选择设备（可多选）', true); return; }
+    const btn = $('#repDeviceBtn');
+    btn.disabled = true;
+    let ok = 0, last = null, failMsg = '';
+    try {
+      for (let i = 0; i < devs.length; i++) {
+        btn.textContent = devs.length > 1 ? `生成中 ${i + 1}/${devs.length}…` : '生成中…';
+        try {
+          const r = await api('reports', { action: 'generate', kind: 'device', dev: devs[i] });
+          ok++;
+          last = r.report;
+        } catch (e) { failMsg = e.message; }
+      }
+      if (ok) {
+        toast(devs.length > 1 ? `已生成 ${ok}/${devs.length} 份设备报告` : '已生成：' + last.title, !!failMsg);
+        loadReports();
+        if (last && last.id) openReport(last.id);
+      } else {
+        toast('生成失败：' + (failMsg || '未知错误'), true);
+      }
+    } finally {
+      btn.disabled = false;
+      updateRepDeviceBtn();
+    }
+  };
+  $('#repDaily').onclick = () => openReportDialog('daily');
+  $('#repWeekly').onclick = () => openReportDialog('weekly');
+  $('#repAlerts').onclick = () => openReportDialog('alert');
+  $('#repAskAI').onclick = () => openAIChat({});
+  $('#repList').addEventListener('click', async ev => {
+    const v = ev.target.closest('[data-rep-view]');
+    if (v) { openReport(Number(v.dataset.repView)); return; }
+    const d = ev.target.closest('[data-rep-del]');
+    if (!d) return;
+    if (!(await uiConfirm('删除这份报告？', '删除'))) return;
+    try {
+      await api('reports', { action: 'delete', id: Number(d.dataset.repDel) });
+      toast('已删除');
+      loadReports();
+    } catch (e) { toast('删除失败：' + e.message, true); }
+  });
+  $('#auClear').onclick = async () => {
+    if (!(await uiConfirm('清空 AI 用量统计？只清统计，不删除日志和报告。', '清空'))) return;
+    try {
+      await api('ai/usage', { action: 'clear' });
+      toast('用量统计已清空');
+      loadAIUsage();
+    } catch (e) { toast('清空失败：' + e.message, true); }
+  };
+  $('#reportMask').addEventListener('click', ev => { if (ev.target === $('#reportMask')) closeReport(); });
+
+  // 设置
+  $('#cfSave').onclick = saveConfig;
+  $('#cfReload').onclick = () => { loadConfig(); toast('已重新读取设置'); };
+  $('#cfTokenNew').onclick = async () => {
+    if (!(await uiConfirm('重置后旧 Token 立即失效，需要把新的填回各设备。继续？', '重置'))) return;
+    try {
+      const r = await api('config/token', {});
+      const inp = $('#cfToken');
+      inp.readOnly = false;
+      inp.value = r.token || '';
+      inp.focus();
+      inp.select();
+      state.cfg = Object.assign({}, state.cfg, { ingest_token: r.token });
+      renderIngestCode();
+      toast('已生成新 Token，请立即复制（离开页面后只显示掩码）');
+    } catch (e) { toast('重置失败：' + e.message, true); }
+  };
+  $('#cfToken').addEventListener('input', renderIngestCode);
+  $('#cfPassClear').onclick = async () => {
+    if (!(await uiConfirm('随机重置直连访问密码？旧密码立即失效，重置后的随机密码不会显示；如需继续使用直连地址，请随后在密码框填写新密码并保存。', '随机重置'))) return;
+    state.clearWebPass = true;
+    saveConfig();
+  };
+  $('#ingTabs').onclick = ev => {
+    const b = ev.target.closest('button[data-tab]');
+    if (!b) return;
+    state.ingTab = b.dataset.tab;
+    $$('#ingTabs button').forEach(x => x.classList.toggle('on', x === b));
+    renderIngestCode();
+  };
+  $('#fnSysSyncBtn').onclick = async () => {
+    const btn = $('#fnSysSyncBtn'), label = btn.textContent;
+    btn.disabled = true; btn.textContent = '同步中…';
+    try {
+      const r = await api('fnos-syslog', { action: 'sync' });
+      if (r.ok) {
+        toast(r.imported > 0 ? `已同步 ${fmtInt(r.imported)} 条系统日志` : '没有新的系统日志');
+        $('#fnSysMsg').textContent = r.imported > 0 ? `本次新增 ${fmtInt(r.imported)} 条` : '没有新记录';
+      } else {
+        toast('同步失败：' + (r.error || '未知错误'), true);
+        $('#fnSysMsg').textContent = '同步失败：' + (r.error || '');
+      }
+      loadFnSysStatus();
+    } catch (e) { toast('同步失败：' + e.message, true); $('#fnSysMsg').textContent = '同步失败：' + e.message; }
+    finally { btn.disabled = false; btn.textContent = label; }
+  };
+  $('#archReload').onclick = loadArchive;
+  $('#archRun').onclick = async () => {
+    try {
+      const r = await api('archive', { action: 'run' });
+      const res = r.result || {};
+      if (!res.ran) toast(res.reason || '没有满足条件的日志，未生成归档');
+      else toast(`已归档 ${fmtInt(res.rows)} 条（${res.file}，${fmtSize(res.freed_mb)}）`);
+      loadArchive();
+      loadDbInfo();
+    } catch (e) { toast('归档失败：' + e.message, true); }
+  };
+  $('#archList').addEventListener('click', onArchiveListClick);
+  $('#mntPrune').onclick = () => maintenance('prune');
+  $('#mntVacuum').onclick = () => maintenance('vacuum');
+  $('#mntClear').onclick = async () => {
+    if (!(await uiConfirm('确定清空全部日志与设备记录？该操作不可恢复。', '清空'))) return;
+    maintenance('clear');
+  };
+  $('#aiTestBtn').onclick = aiTest;
+  $('#aiModelsBtn').onclick = () => fetchAIModels(false);
+  $('#cfAIProvider').onchange = () => applyAIProvider($('#cfAIProvider').value);
+  $('#cfAIBase').addEventListener('input', () => { $('#cfAIProvider').value = inferAIProvider($('#cfAIBase').value); });
+  $('#cfAIModelPick').onchange = () => {
+    const v = $('#cfAIModelPick').value;
+    if (v) $('#cfAIModel').value = v;
+  };
+  $('#cfAIKeyClear').onclick = async () => {
+    if (!(await uiConfirm('清除已保存的 AI API Key？本地模型不需要 Key。', '清除'))) return;
+    state.clearAIKey = true;
+    saveConfig();
+  };
+
+  // 通用弹窗
+  $('#mask').addEventListener('click', e => { if (e.target.id === 'mask') closeModal(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      closeAIHistory();
+      if ($('#aiMask').classList.contains('show')) closeAIChat();
+      if ($('#reportMask').classList.contains('show')) closeReport();
+      if ($('#mask').classList.contains('show')) closeModal();
+      closeSide();
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      showView('search');
+      setTimeout(() => $('#sQ').focus(), 180);
+    }
+  });
+  // 外部链接：飞牛桌面 iframe 里 target=_blank 可能被沙箱拦截，统一用 window.open，失败再退回当前窗口
+  document.addEventListener('click', e => {
+    const a = e.target.closest('a[data-ext]');
+    if (!a) return;
+    e.preventDefault();
+    const w = window.open(a.href, '_blank');
+    if (!w) window.location.href = a.href;
+  });
+
+  // AI 弹窗（静态 DOM 绑定一次）
+  $('#aiAskBtn').onclick = () => openAIChat({});
+  $('#aiClose').onclick = closeAIChat;
+  $('#aiMask').addEventListener('click', ev => { if (ev.target === $('#aiMask')) closeAIChat(); });
+  $('#aiNew').onclick = () => {
+    const c = state.aiChat;
+    if (!c) return;
+    if (c.loading) { toast('AI 正在回复中，请稍候…', true); return; }
+    c.history = [];
+    c.convId = null;
+    closeAIHistory();
+    renderChatMessages();
+    toast('已开始新对话（已选日志保留）');
+    if ($('#aiInput')) $('#aiInput').focus();
+  };
+  $('#aiHistBtn').onclick = ev => {
+    ev.stopPropagation();
+    aiHistOpen = !aiHistOpen;
+    $('#aiHistPanel').classList.toggle('show', aiHistOpen);
+    $('#aiHistBtn').classList.toggle('soft', aiHistOpen);
+    if (aiHistOpen) renderAIHistory();
+  };
+  document.addEventListener('click', ev => {
+    if (aiHistOpen && !ev.target.closest('#aiHistPanel') && !ev.target.closest('#aiHistBtn')) closeAIHistory();
+  });
+  $('#aiDev').onchange = ev => { if (state.aiChat) { state.aiChat.device = ev.target.value; loadChatLogs(); } };
+  $('#aiSev').onchange = ev => { if (state.aiChat) { state.aiChat.sev = ev.target.value; loadChatLogs(); } };
+  $('#aiPickRefresh').onclick = () => { if (state.aiChat) { state.aiChat.q = ($('#aiQ') || {}).value || ''; loadChatLogs(); } };
+  $('#aiQ').addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); if (state.aiChat) { state.aiChat.q = ev.target.value; loadChatLogs(); } } });
+  $('#aiLogList').addEventListener('change', ev => {
+    const c = state.aiChat;
+    if (!c) return;
+    const cb = ev.target.closest('input[data-ai-pick]');
+    if (!cb) return;
+    const id = Number(cb.dataset.aiPick);
+    const log = c.picker.find(x => x.id === id);
+    if (log) toggleChatLog(log, cb.checked);
+  });
+  $('#aiAttached').addEventListener('click', ev => {
+    const b = ev.target.closest('[data-ai-unattach]');
+    if (b) removeChatLog(Number(b.dataset.aiUnattach));
+  });
+  $('#aiMsgs').addEventListener('click', ev => {
+    const sg = ev.target.closest('[data-ai-suggest]');
+    if (sg) {
+      const inp = $('#aiInput');
+      if (inp) { inp.value = sg.dataset.aiSuggest; inp.focus(); autoGrowChatInput(); }
+      return;
+    }
+    if (!ev.target.closest('#aiGoSettings')) return;
+    closeAIChat();
+    showView('settings');
+    setTimeout(() => {
+      const card = Array.from(document.querySelectorAll('#view-settings .card')).find(x => {
+        const h = x.querySelector('h3');
+        return h && h.textContent.includes('AI 分析');
+      });
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 350);
+  });
+  $('#aiSend').onclick = sendAIChat;
+  const aiInp = $('#aiInput');
+  aiInp.addEventListener('input', () => { autoGrowChatInput(); });
+  aiInp.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      sendAIChat();
+    }
+  });
+}
+
+/* ---------------- 初始化 ---------------- */
+
 (async function init() {
   initTheme();
+  try { applySideCollapsed(localStorage.getItem('fnlogs-side-collapsed') === '1'); } catch (e) { /* ignore */ }
   bindEvents();
   const hash = (location.hash || '').replace('#', '');
   if (TITLES[hash]) state.view = hash;
@@ -2179,21 +2885,25 @@ async function sendAIChat() {
     } else {
       p.querySelector('span').textContent = `运行中 · v${st.version}`;
     }
-    $('#sideRate').textContent = (st.stats && st.stats.rate ? st.stats.rate.toFixed(1) : '0');
     state.aiReady = !!st.ai_ready;
     state.aiModel = st.ai_model || '';
-    if ($('#aiAskBtn')) $('#aiAskBtn').title = state.aiReady ? `问 AI：分析设备报错原因（模型 ${state.aiModel || '已配置'}）` : '问 AI：需先在设置 → AI 分析 配置模型';
+    if ($('#aiAskBtn')) $('#aiAskBtn').title = state.aiReady ? `问 AI：分析设备报错原因（模型 ${state.aiModel || '已配置'}）` : '问 AI：需先在设置 → AI 分析与报告 配置模型';
   } catch (e) {
-    $('#healthPill').classList.add('bad');
-    $('#healthPill span').textContent = '无法连接服务';
+    const p = $('#healthPill');
+    if (p) { p.classList.add('warn'); p.querySelector('span').textContent = '无法连接服务'; }
   }
   showView(state.view || 'overview');
   refreshDeviceOptions();
+  refreshSideStatus();
+  api('rules').then(r => {
+    if ($('#sideRuleCount')) $('#sideRuleCount').textContent = (r.rules || []).length;
+  }).catch(() => {});
   setInterval(async () => {
     if (document.hidden) return;
     try {
       const st = await api('status');
-      $('#sideRate').textContent = (st.stats && st.stats.rate ? st.stats.rate.toFixed(1) : '0');
+      state.aiReady = !!st.ai_ready;
+      state.aiModel = st.ai_model || '';
     } catch (e) { /* ignore */ }
-  }, 8000);
+  }, 15000);
 })();

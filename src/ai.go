@@ -558,76 +558,118 @@ func trend(cur, prev int64) string {
 	return fmt.Sprintf("（较上期 %.1f%%）", d)
 }
 
+// reportSections 控制报告正文包含哪些「详细内容」模块；全部 false 时仅保留标题与统计口径说明。
+type reportSections struct {
+	Summary  bool // 统计区间与新增日志
+	Severity bool // 级别分布
+	Devices  bool // 按设备分析（无设备维度时退回 Top 设备 / Top 程序）
+	Repeats  bool // 重复最多的日志
+	Alerts   bool // 触发的告警
+}
+
+func allReportSections() reportSections {
+	return reportSections{Summary: true, Severity: true, Devices: true, Repeats: true, Alerts: true}
+}
+
+// parseReportSections：include 为空 = 全部包含；否则只包含列出的模块（summary/severity/devices/repeats/alerts）。
+func parseReportSections(include []string) reportSections {
+	if len(include) == 0 {
+		return allReportSections()
+	}
+	var sec reportSections
+	for _, it := range include {
+		switch strings.TrimSpace(strings.ToLower(it)) {
+		case "summary":
+			sec.Summary = true
+		case "severity":
+			sec.Severity = true
+		case "devices":
+			sec.Devices = true
+		case "repeats":
+			sec.Repeats = true
+		case "alerts":
+			sec.Alerts = true
+		}
+	}
+	return sec
+}
+
 // renderStatsMarkdown 本地统计段落：不依赖 AI，也是喂给 AI 的数据来源。
-func renderStatsMarkdown(title string, st *periodStats, loc *time.Location) string {
+func renderStatsMarkdown(title string, st *periodStats, loc *time.Location, sec reportSections) string {
 	if loc == nil {
 		loc = time.Local
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n", title)
-	fmt.Fprintf(&b, "- 统计区间：%s ~ %s\n", time.UnixMilli(st.From).In(loc).Format("2006-01-02 15:04"),
-		time.UnixMilli(st.To-1).In(loc).Format("2006-01-02 15:04"))
-	fmt.Fprintf(&b, "- 新增日志：**%d 条** %s\n", st.Total, trend(st.Total, st.PrevTotal))
-	b.WriteString("\n## 级别分布\n\n| 级别 | 条数 | 占比 |\n| --- | ---: | ---: |\n")
-	sevs := make([]int, 0, len(st.Sev))
-	for s := range st.Sev {
-		sevs = append(sevs, s)
+	if sec.Summary {
+		fmt.Fprintf(&b, "- 统计区间：%s ~ %s\n", time.UnixMilli(st.From).In(loc).Format("2006-01-02 15:04"),
+			time.UnixMilli(st.To-1).In(loc).Format("2006-01-02 15:04"))
+		fmt.Fprintf(&b, "- 新增日志：**%d 条** %s\n", st.Total, trend(st.Total, st.PrevTotal))
 	}
-	sort.Ints(sevs)
-	for _, s := range sevs {
-		if st.Sev[s] == 0 {
-			continue
+	if sec.Severity {
+		b.WriteString("\n## 级别分布\n\n| 级别 | 条数 | 占比 |\n| --- | ---: | ---: |\n")
+		sevs := make([]int, 0, len(st.Sev))
+		for s := range st.Sev {
+			sevs = append(sevs, s)
 		}
-		fmt.Fprintf(&b, "| %s | %d | %s |\n", sevLabel(s), st.Sev[s], pct(st.Sev[s], st.Total))
+		sort.Ints(sevs)
+		for _, s := range sevs {
+			if st.Sev[s] == 0 {
+				continue
+			}
+			fmt.Fprintf(&b, "| %s | %d | %s |\n", sevLabel(s), st.Sev[s], pct(st.Sev[s], st.Total))
+		}
 	}
-	if len(st.Devices) > 0 {
-		// 全局报告：按设备逐台给出结构化数据，AI 输出也按设备对齐
-		b.WriteString("\n## 按设备分析\n")
-		for i, d := range st.Devices {
-			fmt.Fprintf(&b, "\n### %d. %s\n\n", i+1, devDisplay(d))
-			fmt.Fprintf(&b, "- 日志量：%d 条 %s\n", d.N, strings.TrimSpace(trend(d.N, d.PrevN)))
-			fmt.Fprintf(&b, "- 级别：%s\n", sevSummary(d.Sev))
-			if len(d.TopApps) > 0 {
-				parts := make([]string, 0, len(d.TopApps))
-				for _, a := range d.TopApps {
-					parts = append(parts, fmt.Sprintf("%s（%d）", a.Name, a.N))
-				}
-				fmt.Fprintf(&b, "- 高频程序：%s\n", strings.Join(parts, "、"))
-			}
-			if len(d.TopMsgs) > 0 {
-				parts := make([]string, 0, len(d.TopMsgs))
-				for _, m := range d.TopMsgs {
-					parts = append(parts, fmt.Sprintf("×%d `%s`", m.N, truncate(oneLine(m.Msg), 110)))
-				}
-				fmt.Fprintf(&b, "- 重复日志：%s\n", strings.Join(parts, "；"))
-			}
-			if len(d.Severe) > 0 {
-				parts := make([]string, 0, len(d.Severe))
-				for _, m := range d.Severe {
-					where := m.App
-					if where == "" {
-						where = "-"
+	if sec.Devices {
+		if len(st.Devices) > 0 {
+			// 全局报告：按设备逐台给出结构化数据，AI 输出也按设备对齐
+			b.WriteString("\n## 按设备分析\n")
+			for i, d := range st.Devices {
+				fmt.Fprintf(&b, "\n### %d. %s\n\n", i+1, devDisplay(d))
+				fmt.Fprintf(&b, "- 日志量：%d 条 %s\n", d.N, strings.TrimSpace(trend(d.N, d.PrevN)))
+				fmt.Fprintf(&b, "- 级别：%s\n", sevSummary(d.Sev))
+				if len(d.TopApps) > 0 {
+					parts := make([]string, 0, len(d.TopApps))
+					for _, a := range d.TopApps {
+						parts = append(parts, fmt.Sprintf("%s（%d）", a.Name, a.N))
 					}
-					parts = append(parts, fmt.Sprintf("[%s] %s：%s", sevLabel(m.Sev), where, truncate(oneLine(m.Msg), 140)))
+					fmt.Fprintf(&b, "- 高频程序：%s\n", strings.Join(parts, "、"))
 				}
-				fmt.Fprintf(&b, "- 异常样本：%s\n", strings.Join(parts, "；"))
+				if len(d.TopMsgs) > 0 {
+					parts := make([]string, 0, len(d.TopMsgs))
+					for _, m := range d.TopMsgs {
+						parts = append(parts, fmt.Sprintf("×%d `%s`", m.N, truncate(oneLine(m.Msg), 110)))
+					}
+					fmt.Fprintf(&b, "- 重复日志：%s\n", strings.Join(parts, "；"))
+				}
+				if len(d.Severe) > 0 {
+					parts := make([]string, 0, len(d.Severe))
+					for _, m := range d.Severe {
+						where := m.App
+						if where == "" {
+							where = "-"
+						}
+						parts = append(parts, fmt.Sprintf("[%s] %s：%s", sevLabel(m.Sev), where, truncate(oneLine(m.Msg), 140)))
+					}
+					fmt.Fprintf(&b, "- 异常样本：%s\n", strings.Join(parts, "；"))
+				}
 			}
-		}
-	} else {
-		if len(st.TopHosts) > 0 {
-			b.WriteString("\n## 日志量 Top 设备\n\n")
-			for _, h := range st.TopHosts {
-				fmt.Fprintf(&b, "- %s：%d 条\n", h.Name, h.N)
+		} else {
+			if len(st.TopHosts) > 0 {
+				b.WriteString("\n## 日志量 Top 设备\n\n")
+				for _, h := range st.TopHosts {
+					fmt.Fprintf(&b, "- %s：%d 条\n", h.Name, h.N)
+				}
 			}
-		}
-		if len(st.TopApps) > 0 {
-			b.WriteString("\n## 日志量 Top 程序\n\n")
-			for _, h := range st.TopApps {
-				fmt.Fprintf(&b, "- %s：%d 条\n", h.Name, h.N)
+			if len(st.TopApps) > 0 {
+				b.WriteString("\n## 日志量 Top 程序\n\n")
+				for _, h := range st.TopApps {
+					fmt.Fprintf(&b, "- %s：%d 条\n", h.Name, h.N)
+				}
 			}
 		}
 	}
-	if len(st.TopMsgs) > 0 {
+	if sec.Repeats && len(st.TopMsgs) > 0 {
 		b.WriteString("\n## 重复最多的日志\n\n")
 		for _, m := range st.TopMsgs {
 			where := m.Host
@@ -637,7 +679,7 @@ func renderStatsMarkdown(title string, st *periodStats, loc *time.Location) stri
 			fmt.Fprintf(&b, "- %d 次（%s）：`%s`\n", m.N, strings.TrimPrefix(where, "/"), truncate(oneLine(m.Msg), 160))
 		}
 	}
-	if len(st.Alerts) > 0 {
+	if sec.Alerts && len(st.Alerts) > 0 {
 		b.WriteString("\n## 触发的告警\n\n")
 		for _, a := range st.Alerts {
 			fmt.Fprintf(&b, "- %s 「%s」命中 %d 条：%s\n", time.UnixMilli(a.TS).In(loc).Format("01-02 15:04"),
@@ -804,8 +846,14 @@ func reportScope(s *Store, cfg Config) ([]DevRef, string) {
 
 // GenerateReport 生成一份统计报告并保存。withAI=true 且已配置模型时，追加 AI 分析段落。
 func GenerateReport(s *Store, kind string, from, to int64, withAI bool) (*Report, error) {
+	return GenerateReportWith(s, kind, from, to, withAI, nil)
+}
+
+// GenerateReportWith 可指定「详细内容」模块（include 为空 = 全部）。
+func GenerateReportWith(s *Store, kind string, from, to int64, withAI bool, include []string) (*Report, error) {
 	cfg := getCfg()
 	loc := time.Local
+	sec := parseReportSections(include)
 	scopeDevs, scopeName := reportScope(s, cfg)
 	var st *periodStats
 	var err error
@@ -828,13 +876,17 @@ func GenerateReport(s *Store, kind string, from, to int64, withAI bool) (*Report
 			time.UnixMilli(to-1).In(loc).Format("01-02"))
 	case "alert":
 		title = "告警 AI 分析 · " + time.UnixMilli(to-1).In(loc).Format("01-02 15:04")
+	case "custom":
+		title = fmt.Sprintf("日志报告 · %s ~ %s",
+			time.UnixMilli(from).In(loc).Format("2006-01-02"),
+			time.UnixMilli(to-1).In(loc).Format("2006-01-02"))
 	default:
 		title = "日志日报 · " + time.UnixMilli(from).In(loc).Format("2006-01-02")
 	}
 	if scopeName != "" {
 		title += " · 仅 " + scopeName
 	}
-	md := renderStatsMarkdown(title, st, loc)
+	md := renderStatsMarkdown(title, st, loc, sec)
 	model := ""
 	aiOK := false
 	if withAI {
@@ -892,7 +944,7 @@ func GenerateDeviceReport(s *Store, d DevRef, days int) (*Report, error) {
 	title := fmt.Sprintf("设备 AI 报告 · %s · %s ~ %s", devName,
 		time.UnixMilli(from).In(loc).Format("01-02"), time.UnixMilli(to-1).In(loc).Format("01-02"))
 	st.TopHosts = nil // 单设备不需要"日志量 Top 设备"
-	md := renderStatsMarkdown(title, st, loc)
+	md := renderStatsMarkdown(title, st, loc, allReportSections())
 	model := ""
 	aiOK := false
 	if !aiOn(cfg) {
@@ -1134,7 +1186,7 @@ func AnalyzeRecentAlerts(s *Store, limit int) (*Report, error) {
 	} else {
 		b.WriteString("最近没有触发过告警记录，下面是近 24 小时的异常日志情况。\n\n")
 	}
-	statsMD := renderStatsMarkdown("近 24 小时统计", st, time.Local)
+	statsMD := renderStatsMarkdown("近 24 小时统计", st, time.Local, allReportSections())
 	// 去掉重复标题，只拼正文
 	if i := strings.Index(statsMD, "\n"); i >= 0 {
 		statsMD = statsMD[i+1:]

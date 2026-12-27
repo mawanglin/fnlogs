@@ -1,0 +1,2839 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>日志中心 · 界面 Demo</title>
+<style>
+/* ============================================================
+   fnlogs · UI Demo — "Aurora" 界面重设计（单文件，无外部依赖）
+   ============================================================ */
+:root {
+  --bg: #070b12;
+  --bg-elev: #0c111b;
+  --side: #090e17;
+  --card: rgba(18, 25, 39, 0.82);
+  --card-solid: #111826;
+  --card-2: #162031;
+  --line: rgba(148, 174, 214, 0.14);
+  --line-strong: rgba(148, 174, 214, 0.24);
+  --txt: #e9f0fb;
+  --txt-2: #b5c3d9;
+  --dim: #7e8fa8;
+  --dim-2: #5d6b82;
+  --accent: #5b9dff;
+  --accent-2: #2dd4bf;
+  --accent-3: #a78bfa;
+  --accent-soft: rgba(91, 157, 255, 0.13);
+  --teal-soft: rgba(45, 212, 191, 0.12);
+  --good: #34d399;
+  --warn: #f5b84a;
+  --danger: #ff6470;
+  --violet: #a78bfa;
+  --info: #7cc4ff;
+  --shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  --shadow-soft: 0 8px 28px rgba(0, 0, 0, 0.22);
+  --radius: 18px;
+  --radius-sm: 12px;
+  --mono: "SFMono-Regular", ui-monospace, Consolas, "Liberation Mono", Menlo, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --glow:
+    radial-gradient(900px 480px at 82% -10%, rgba(91,157,255,.16), transparent 62%),
+    radial-gradient(760px 440px at 8% 108%, rgba(45,212,191,.09), transparent 62%),
+    radial-gradient(620px 380px at 55% 46%, rgba(167,139,250,.055), transparent 70%);
+}
+[data-theme="light"] {
+  --bg: #f2f5fb;
+  --bg-elev: #ffffff;
+  --side: #ffffff;
+  --card: rgba(255, 255, 255, 0.9);
+  --card-solid: #ffffff;
+  --card-2: #f4f7fc;
+  --line: rgba(25, 48, 88, 0.10);
+  --line-strong: rgba(25, 48, 88, 0.18);
+  --txt: #13203a;
+  --txt-2: #344460;
+  --dim: #64748b;
+  --dim-2: #8b98ad;
+  --accent: #2f6fe4;
+  --accent-2: #0f9b8e;
+  --accent-3: #7c5ce6;
+  --accent-soft: rgba(47, 111, 228, 0.10);
+  --teal-soft: rgba(15, 155, 142, 0.10);
+  --good: #12a36a;
+  --warn: #c68409;
+  --danger: #dc3b4b;
+  --violet: #7c5ce6;
+  --info: #2f7fd8;
+  --shadow: 0 18px 46px rgba(20, 38, 75, 0.14);
+  --shadow-soft: 0 6px 20px rgba(20, 38, 75, 0.08);
+  --glow:
+    radial-gradient(900px 480px at 82% -10%, rgba(47,111,228,.10), transparent 62%),
+    radial-gradient(760px 440px at 8% 108%, rgba(15,155,142,.07), transparent 62%);
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0; color: var(--txt); font: 13.5px/1.55 var(--sans);
+  background: var(--glow), var(--bg);
+  overflow: hidden; -webkit-font-smoothing: antialiased;
+  transition: background .35s ease, color .25s ease;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+svg { display: block; }
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--dim-2); background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- shell ---------- */
+.app { display: flex; height: 100vh; height: 100dvh; }
+.side {
+  width: 232px; flex: 0 0 232px; display: flex; flex-direction: column; gap: 14px;
+  padding: 18px 14px 14px; background: var(--side); border-right: 1px solid var(--line);
+  z-index: 60; transition: transform .26s cubic-bezier(.2,.8,.2,1), background .25s ease;
+}
+.brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px 8px; }
+.brand-mark { width: 36px; height: 36px; flex: none; border-radius: 11px; box-shadow: 0 6px 18px rgba(91,157,255,.28); }
+.brand b { display: block; font-size: 15.5px; letter-spacing: .3px; }
+.brand small { display: block; font-size: 10.5px; color: var(--dim-2); letter-spacing: .4px; margin-top: 1px; }
+.nav-group { display: flex; flex-direction: column; gap: 2px; }
+.nav-label { font-size: 10px; font-weight: 600; letter-spacing: .12em; color: var(--dim-2); padding: 8px 12px 4px; text-transform: uppercase; }
+.nav-btn {
+  position: relative; display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 9px 11px 9px 13px; border: 0; border-radius: 11px; background: transparent;
+  color: var(--dim); text-align: left; font-size: 12.8px;
+  transition: background .18s ease, color .18s ease, transform .18s ease;
+}
+.nav-btn svg { width: 17px; height: 17px; flex: none; transition: transform .2s ease; }
+.nav-btn::before {
+  content: ""; position: absolute; left: 2px; top: 50%; width: 3px; height: 17px; border-radius: 3px;
+  background: linear-gradient(var(--accent), var(--accent-2));
+  opacity: 0; transform: translateY(-50%) scaleY(.25);
+  transition: transform .22s cubic-bezier(.2,.8,.2,1), opacity .2s ease;
+}
+.nav-btn:hover { background: var(--card-2); color: var(--txt); }
+.nav-btn:hover svg { transform: translateX(1px); }
+.nav-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.nav-btn.active::before { opacity: 1; transform: translateY(-50%) scaleY(1); }
+.nav-btn .count { margin-left: auto; font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--card-2); color: var(--dim); font-weight: 500; }
+.nav-btn.active .count { background: rgba(255,255,255,.06); color: var(--accent); }
+.nav-btn .new-tag { margin-left: auto; font-size: 9.5px; padding: 1px 5px; border-radius: 5px; background: linear-gradient(135deg, var(--accent), var(--accent-3)); color: #fff; font-weight: 700; letter-spacing: .3px; }
+.side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 9px; }
+.storage-card {
+  border: 1px solid var(--line); border-radius: 13px; padding: 11px 12px;
+  background: linear-gradient(160deg, var(--card-2), transparent);
+}
+.storage-card .row { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--dim); }
+.storage-card b { font-size: 12px; color: var(--txt); }
+.storage-bar { height: 5px; border-radius: 5px; background: var(--line); margin-top: 8px; overflow: hidden; }
+.storage-bar i { display: block; height: 100%; width: 53%; border-radius: 5px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); animation: grow-bar .9s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes grow-bar { from { width: 0; } }
+.side-actions { display: flex; gap: 7px; }
+.ghost-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--card); color: var(--dim); font-size: 11.5px; transition: .16s ease;
+}
+.ghost-btn:hover { color: var(--txt); border-color: var(--line-strong); transform: translateY(-1px); }
+.ghost-btn svg { width: 14px; height: 14px; }
+.ack-link { text-align: center; font-size: 10.5px; color: var(--dim-2); text-decoration: none; padding: 2px; }
+.ack-link:hover { color: var(--accent); text-decoration: underline; }
+
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.topbar {
+  display: flex; align-items: center; gap: 12px; padding: 14px 22px;
+  border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 62%, transparent);
+  backdrop-filter: blur(14px); position: relative; z-index: 20;
+}
+.menu-btn { display: none; background: transparent; border: 0; color: var(--dim); padding: 5px; border-radius: 8px; }
+.menu-btn svg { width: 19px; height: 19px; }
+.title-wrap { min-width: 0; }
+.title-wrap h1 { margin: 0; font-size: 17px; font-weight: 680; letter-spacing: .2px; display: flex; align-items: center; gap: 8px; }
+.title-wrap h1 .demo-tag { font-size: 9.5px; font-weight: 600; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); background: var(--accent-soft); border-radius: 6px; padding: 1px 5px; letter-spacing: .4px; }
+.title-wrap .sub { font-size: 11.5px; color: var(--dim-2); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.title-swap { animation: titleIn .28s cubic-bezier(.2,.7,.2,1) both; }
+@keyframes titleIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+.top-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.quick-input {
+  display: flex; align-items: center; gap: 7px; padding: 5px 8px 5px 10px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--dim-2); font-size: 11.5px;
+  transition: border-color .16s, width .2s;
+}
+.quick-input svg { width: 14px; height: 14px; }
+.quick-input kbd { font-family: var(--mono); font-size: 9.5px; padding: 1px 4px; border-radius: 4px; border: 1px solid var(--line); background: var(--card-2); }
+.ai-btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 13px 7px 11px; border-radius: 11px; border: 0;
+  color: #fff; font-size: 12px; font-weight: 650; letter-spacing: .2px;
+  background: linear-gradient(135deg, #4f8dff, #6e7bff 48%, #2dd4bf);
+  box-shadow: 0 6px 20px rgba(91, 157, 255, .28);
+  transition: transform .16s ease, box-shadow .2s ease, filter .2s;
+}
+.ai-btn svg { width: 15px; height: 15px; }
+.ai-btn:hover { transform: translateY(-1px); box-shadow: 0 9px 26px rgba(91, 157, 255, .38); filter: brightness(1.05); }
+.ai-btn:active { transform: translateY(0) scale(.98); }
+.status-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--card); font-size: 11px; color: var(--dim);
+}
+.status-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px rgba(52,211,153,.15); animation: pulse-dot 2s infinite; }
+@keyframes pulse-dot { 50% { box-shadow: 0 0 0 5px rgba(52,211,153,0); } }
+.icon-round { width: 32px; height: 32px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--dim); display: inline-flex; align-items: center; justify-content: center; transition: .16s; }
+.icon-round:hover { color: var(--txt); border-color: var(--line-strong); transform: translateY(-1px); }
+.icon-round svg { width: 15px; height: 15px; }
+
+.view-wrap { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; }
+.view { display: none; padding: 20px 22px 34px; max-width: 1460px; margin: 0 auto; }
+.view.active { display: block; animation: viewIn .28s cubic-bezier(.2,.7,.2,1) both; }
+.view.active > * { animation: riseIn .34s cubic-bezier(.2,.7,.2,1) both; }
+.view.active > *:nth-child(2) { animation-delay: .04s; }
+.view.active > *:nth-child(3) { animation-delay: .07s; }
+.view.active > *:nth-child(4) { animation-delay: .10s; }
+.view.active > *:nth-child(n+5) { animation-delay: .13s; }
+@keyframes viewIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes riseIn { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: none; } }
+
+/* ---------- shared components ---------- */
+.card {
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  backdrop-filter: blur(12px); box-shadow: var(--shadow-soft);
+  transition: border-color .2s ease, transform .2s ease, box-shadow .2s ease;
+}
+.card.hover:hover { border-color: var(--line-strong); transform: translateY(-2px); box-shadow: var(--shadow); }
+.card-head { display: flex; align-items: center; gap: 9px; padding: 15px 17px 0; }
+.card-head h3 { margin: 0; font-size: 13px; font-weight: 650; letter-spacing: .2px; }
+.card-head .sub { margin-left: auto; font-size: 10.5px; color: var(--dim-2); }
+.card-body { padding: 14px 17px 16px; }
+.section-head { display: flex; align-items: flex-end; gap: 10px; margin-bottom: 12px; }
+.section-head h2 { margin: 0; font-size: 14px; font-weight: 650; }
+.section-head p { margin: 0; color: var(--dim); font-size: 11.5px; }
+.section-head .right { margin-left: auto; display: flex; gap: 7px; align-items: center; }
+.pill-btn {
+  padding: 5px 11px; border-radius: 9px; border: 1px solid var(--line); background: var(--card);
+  color: var(--dim); font-size: 11.5px; transition: .16s ease;
+}
+.pill-btn:hover { color: var(--txt); border-color: var(--line-strong); }
+.pill-btn.on { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 38%, transparent); font-weight: 600; }
+.seg { display: inline-flex; padding: 3px; border-radius: 11px; border: 1px solid var(--line); background: var(--card); gap: 2px; }
+.seg button { border: 0; background: transparent; color: var(--dim); padding: 4px 10px; border-radius: 8px; font-size: 11.5px; transition: .16s; }
+.seg button:hover { color: var(--txt); }
+.seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 7px 13px; border-radius: 10px; border: 1px solid transparent; font-size: 12px; font-weight: 600;
+  background: linear-gradient(135deg, var(--accent), #4c86f5); color: #fff;
+  box-shadow: 0 4px 14px rgba(91,157,255,.22); transition: .16s ease;
+}
+.btn:hover { transform: translateY(-1px); filter: brightness(1.06); }
+.btn:active { transform: translateY(0) scale(.985); }
+.btn.ghost { background: var(--card); border-color: var(--line); color: var(--txt); box-shadow: none; font-weight: 500; }
+.btn.ghost:hover { border-color: var(--line-strong); color: var(--accent); }
+.btn.sm { padding: 4px 9px; font-size: 11px; border-radius: 8px; }
+.btn.soft { background: var(--accent-soft); color: var(--accent); box-shadow: none; }
+.btn.danger-soft { background: rgba(255,100,112,.1); color: var(--danger); box-shadow: none; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 7px; font-size: 10.5px; background: var(--card-2); color: var(--dim); border: 1px solid var(--line); }
+.chip.mono { font-family: var(--mono); }
+.chip.accent { color: var(--accent); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 28%, transparent); }
+.chip.teal { color: var(--accent-2); background: var(--teal-soft); border-color: color-mix(in srgb, var(--accent-2) 26%, transparent); }
+.sev { display: inline-flex; align-items: center; justify-content: center; min-width: 42px; padding: 1px 7px; border-radius: 6px; font-size: 10px; font-weight: 650; letter-spacing: .3px; white-space: nowrap; }
+.sev.s0, .sev.s1, .sev.s2 { background: rgba(255,100,112,.14); color: #ff7f8a; }
+.sev.s3 { background: rgba(255,100,112,.11); color: #ff8f97; }
+.sev.s4 { background: rgba(245,184,74,.13); color: var(--warn); }
+.sev.s5 { background: rgba(124,196,255,.12); color: var(--info); }
+.sev.s6 { background: rgba(126,143,168,.13); color: var(--dim); }
+.sev.s7 { background: rgba(126,143,168,.1); color: var(--dim-2); }
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.ok { background: var(--good); box-shadow: 0 0 0 3px rgba(52,211,153,.14); }
+.dot.warn { background: var(--warn); box-shadow: 0 0 0 3px rgba(245,184,74,.14); }
+.dot.off { background: var(--dim-2); }
+.dot.err { background: var(--danger); box-shadow: 0 0 0 3px rgba(255,100,112,.14); }
+
+/* ---------- overview ---------- */
+.hero-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; margin-bottom: 16px; flex-wrap: wrap; }
+.hero-title h2 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.3px; }
+.hero-title h2 span { background: linear-gradient(100deg, var(--txt) 30%, var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.hero-title p { margin: 4px 0 0; font-size: 12px; color: var(--dim); }
+.stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; margin-bottom: 14px; }
+.stat-card { position: relative; overflow: hidden; padding: 15px 16px 13px; }
+.stat-card::after { content: ""; position: absolute; right: -30px; top: -36px; width: 110px; height: 110px; border-radius: 50%; background: radial-gradient(circle, var(--glow-c, rgba(91,157,255,.18)), transparent 68%); pointer-events: none; }
+.stat-top { display: flex; align-items: center; justify-content: space-between; }
+.stat-label { font-size: 11.5px; color: var(--dim); display: flex; align-items: center; gap: 6px; }
+.stat-icon { width: 26px; height: 26px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; background: var(--c-soft, var(--accent-soft)); color: var(--c, var(--accent)); }
+.stat-icon svg { width: 14px; height: 14px; }
+.stat-value { font-size: 26px; font-weight: 720; letter-spacing: -.6px; font-variant-numeric: tabular-nums; margin-top: 8px; display: flex; align-items: baseline; gap: 6px; }
+.stat-value small { font-size: 11px; color: var(--dim); font-weight: 500; letter-spacing: 0; }
+.stat-foot { display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 10.5px; color: var(--dim-2); }
+.delta { display: inline-flex; align-items: center; gap: 2px; font-weight: 600; }
+.delta.up { color: var(--good); }
+.delta.down { color: var(--danger); }
+.stat-spark { position: absolute; right: 14px; bottom: 12px; width: 78px; height: 28px; opacity: .85; }
+.stat-spark path { fill: none; stroke: var(--c, var(--accent)); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.overview-main { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; }
+.overview-bottom { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 14px; }
+.trend-card { padding-bottom: 6px; }
+.trend-wrap { position: relative; padding: 6px 12px 0 8px; }
+.trend-svg { width: 100%; height: 224px; overflow: visible; }
+.trend-grid line { stroke: var(--line); stroke-dasharray: 3 5; }
+.trend-axis text { fill: var(--dim-2); font-size: 9.5px; font-family: var(--mono); }
+.trend-line { fill: none; stroke: url(#trendStroke); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1200; stroke-dashoffset: 1200; animation: draw-line .9s cubic-bezier(.2,.7,.2,1) forwards; }
+.trend-area { opacity: 0; animation: fade-in .8s .18s ease forwards; }
+@keyframes draw-line { to { stroke-dashoffset: 0; } }
+@keyframes fade-in { to { opacity: 1; } }
+.trend-dots circle { fill: var(--bg-elev); stroke: var(--accent); stroke-width: 2; opacity: 0; animation: fade-in .4s .55s ease forwards; }
+.trend-legend { display: flex; gap: 14px; padding: 0 17px 10px; font-size: 10.5px; color: var(--dim); }
+.trend-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.donut-wrap { display: flex; align-items: center; gap: 16px; padding: 8px 17px 16px; }
+.donut-box { position: relative; width: 148px; height: 148px; flex: none; }
+.donut-box svg { width: 148px; height: 148px; transform: rotate(-90deg); }
+.donut-seg { fill: none; stroke-width: 15; stroke-linecap: round; transition: stroke-dasharray .7s cubic-bezier(.2,.8,.2,1); }
+.donut-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.donut-center b { font-size: 21px; font-weight: 720; letter-spacing: -.4px; }
+.donut-center span { font-size: 10px; color: var(--dim-2); margin-top: 1px; }
+.legend-list { display: flex; flex-direction: column; gap: 9px; flex: 1; min-width: 0; }
+.legend-row { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--dim); }
+.legend-row b { margin-left: auto; color: var(--txt); font-weight: 600; font-variant-numeric: tabular-nums; }
+.legend-row small { color: var(--dim-2); width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+.rank-list { display: flex; flex-direction: column; gap: 11px; }
+.rank-row { display: grid; grid-template-columns: 24px 1fr 58px; gap: 9px; align-items: center; }
+.rank-ico { width: 24px; height: 24px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; color: var(--accent); background: var(--accent-soft); }
+.rank-main { min-width: 0; }
+.rank-name { display: flex; align-items: center; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+.rank-name span { color: var(--dim-2); font-size: 10.5px; font-family: var(--mono); }
+.rank-bar { height: 5px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.rank-bar i { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); animation: grow-bar .8s cubic-bezier(.2,.8,.2,1) both; }
+.rank-val { text-align: right; font-size: 11.5px; font-family: var(--mono); color: var(--dim); }
+.alert-mini { display: flex; flex-direction: column; gap: 2px; }
+.alert-mini-row { display: grid; grid-template-columns: 8px 1fr auto; gap: 10px; padding: 9px 2px; border-bottom: 1px solid var(--line); align-items: start; }
+.alert-mini-row:last-child { border-bottom: 0; }
+.alert-mini-row .t { font-family: var(--mono); font-size: 10px; color: var(--dim-2); margin-top: 2px; }
+.alert-mini-row b { font-size: 12px; font-weight: 600; display: block; }
+.alert-mini-row p { margin: 2px 0 0; font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-spotlight {
+  position: relative; overflow: hidden; padding: 16px 17px; border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 12%, var(--card)), color-mix(in srgb, var(--accent-2) 8%, var(--card)));
+}
+.ai-spotlight::after { content: ""; position: absolute; right: -40px; bottom: -60px; width: 180px; height: 180px; border-radius: 50%; background: radial-gradient(circle, rgba(45,212,191,.18), transparent 66%); }
+.ai-spotlight .tag { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 650; letter-spacing: .4px; color: var(--accent-2); }
+.ai-spotlight h4 { margin: 7px 0 5px; font-size: 14px; }
+.ai-spotlight p { margin: 0 0 11px; font-size: 11.8px; color: var(--dim); line-height: 1.65; max-width: 560px; }
+.ai-suggest-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.suggest-chip { border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent); background: color-mix(in srgb, var(--card) 70%, transparent); color: var(--txt-2); border-radius: 999px; font-size: 10.5px; padding: 4px 9px; transition: .15s; }
+.suggest-chip:hover { border-color: var(--accent); color: var(--accent); transform: translateY(-1px); }
+
+/* ---------- live ---------- */
+.toolbar-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.select, .input {
+  height: 32px; border-radius: 10px; border: 1px solid var(--line); background: var(--card);
+  color: var(--txt); padding: 0 10px; outline: 0; font-size: 12px; transition: border-color .16s, box-shadow .16s;
+}
+.select:focus, .input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.input::placeholder { color: var(--dim-2); }
+.live-shell { border-radius: var(--radius); border: 1px solid var(--line); background: var(--card); overflow: hidden; box-shadow: var(--shadow-soft); }
+.live-bar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--card-2); font-size: 11px; color: var(--dim); }
+.live-indicator { display: inline-flex; align-items: center; gap: 6px; color: var(--good); font-weight: 600; }
+.live-indicator .dot { animation: pulse-dot 1.6s infinite; }
+.live-rate { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--dim-2); }
+.live-feed { max-height: calc(100vh - 235px); min-height: 320px; overflow-y: auto; padding: 5px 0; }
+.live-row {
+  display: grid; grid-template-columns: 78px 96px 58px 100px minmax(0, 1fr); gap: 10px; align-items: baseline;
+  padding: 6px 14px; font-family: var(--mono); font-size: 11.5px; border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  animation: rowIn .32s cubic-bezier(.2,.8,.2,1) both;
+}
+.live-row:hover { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+@keyframes rowIn { from { opacity: 0; transform: translateY(-6px); background: var(--accent-soft); } to { opacity: 1; transform: none; } }
+.live-row .t { color: var(--dim-2); }
+.live-row .host { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-row .tag { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-row .msg { color: var(--txt-2); word-break: break-word; font-family: var(--sans); font-size: 12px; }
+.live-row.s3 .msg, .live-row.s0 .msg, .live-row.s1 .msg, .live-row.s2 .msg { color: #ff9aa2; }
+.live-row.s4 .msg { color: #f0c56d; }
+.live-row .msg mark { background: rgba(91,157,255,.25); color: inherit; border-radius: 3px; padding: 0 2px; }
+
+/* ---------- search ---------- */
+.search-panel { padding: 13px 14px; margin-bottom: 12px; }
+.search-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.search-meta { display: flex; align-items: center; gap: 8px; margin: 9px 2px 0; font-size: 11px; color: var(--dim); }
+.log-table { overflow: hidden; }
+.log-thead, .log-row { display: grid; grid-template-columns: 118px 120px 54px minmax(0, 1fr) 26px; gap: 10px; align-items: start; padding: 9px 14px; }
+.log-thead { background: var(--card-2); color: var(--dim-2); font-size: 10.5px; letter-spacing: .3px; border-bottom: 1px solid var(--line); }
+.log-row { border-bottom: 1px solid var(--line); font-size: 12px; cursor: pointer; transition: background .15s; }
+.log-row:hover { background: color-mix(in srgb, var(--accent) 4%, transparent); }
+.log-row:last-child { border-bottom: 0; }
+.log-row .time { font-family: var(--mono); font-size: 10.5px; color: var(--dim); padding-top: 2px; white-space: nowrap; }
+.log-row .dev { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--txt-2); }
+.log-row .dev span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-row .msg { color: var(--txt-2); word-break: break-word; line-height: 1.55; }
+.log-row .chev { color: var(--dim-2); transition: transform .2s; text-align: center; padding-top: 2px; }
+.log-row.open .chev { transform: rotate(90deg); color: var(--accent); }
+.log-detail { grid-column: 1 / -1; display: none; margin-top: 8px; border-radius: 12px; border: 1px dashed var(--line-strong); background: var(--bg-elev); padding: 11px 12px; cursor: default; animation: viewIn .2s ease; }
+.log-row.open .log-detail { display: block; }
+.log-detail-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 9px; }
+.log-kv { font-size: 10.5px; color: var(--dim-2); }
+.log-kv b { display: block; margin-top: 2px; font-weight: 500; color: var(--txt-2); font-family: var(--mono); font-size: 11px; word-break: break-all; }
+.log-raw { margin: 0 0 9px; padding: 9px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 9px; font-family: var(--mono); font-size: 11px; color: var(--dim); white-space: pre-wrap; word-break: break-word; }
+.log-detail-actions { display: flex; gap: 7px; justify-content: flex-end; }
+.empty-state { text-align: center; padding: 42px 14px; color: var(--dim); font-size: 12px; }
+.empty-state b { display: block; color: var(--txt-2); font-size: 13px; margin-bottom: 3px; }
+
+/* ---------- devices ---------- */
+.device-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; }
+.device-card { padding: 15px 15px 13px; position: relative; overflow: hidden; }
+.device-card .glow { position: absolute; right: -36px; top: -42px; width: 130px; height: 130px; border-radius: 50%; background: radial-gradient(circle, var(--dev-glow, rgba(91,157,255,.16)), transparent 68%); pointer-events: none; }
+.device-top { display: flex; align-items: flex-start; gap: 10px; }
+.device-icon { width: 38px; height: 38px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; color: var(--dev-c, var(--accent)); background: var(--dev-soft, var(--accent-soft)); flex: none; }
+.device-icon svg { width: 19px; height: 19px; }
+.device-name { min-width: 0; }
+.device-name b { display: block; font-size: 13.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-name span { font-size: 10.5px; color: var(--dim-2); font-family: var(--mono); display: block; margin-top: 2px; }
+.device-status { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--dim); padding-top: 2px; white-space: nowrap; }
+.device-stats { display: flex; align-items: center; gap: 14px; margin-top: 13px; }
+.device-stats .cell { font-size: 10.5px; color: var(--dim-2); }
+.device-stats .cell b { display: block; font-size: 16px; font-weight: 680; color: var(--txt); margin-top: 1px; font-variant-numeric: tabular-nums; letter-spacing: -.2px; }
+.device-spark { margin-left: auto; width: 84px; height: 30px; }
+.device-spark path { fill: none; stroke: var(--dev-c, var(--accent)); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.device-foot { display: flex; align-items: center; gap: 6px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.device-foot .last { font-size: 10.5px; color: var(--dim-2); margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-foot .btn { padding: 3px 8px; font-size: 10.5px; }
+.summary-strip { display: flex; flex-wrap: wrap; gap: 9px; margin-bottom: 13px; }
+.summary-chip { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 11px; background: var(--card); border: 1px solid var(--line); font-size: 11.5px; color: var(--dim); }
+.summary-chip b { color: var(--txt); font-weight: 650; }
+
+/* ---------- rules ---------- */
+.rules-layout { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.rule-list { display: flex; flex-direction: column; gap: 11px; }
+.rule-card { padding: 14px 15px; }
+.rule-head { display: flex; align-items: center; gap: 9px; }
+.rule-head b { font-size: 12.8px; font-weight: 650; }
+.rule-head .switch { margin-left: auto; }
+.rule-desc { margin: 7px 0 10px; font-size: 11.5px; color: var(--dim); line-height: 1.6; }
+.rule-kw { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+.kw-tag { font-family: var(--mono); font-size: 10.5px; padding: 2px 7px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); }
+.kw-tag.ex { background: rgba(255,100,112,.09); color: #ff8f97; border-color: rgba(255,100,112,.2); }
+.rule-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; border-top: 1px solid var(--line); padding-top: 9px; font-size: 10.5px; color: var(--dim-2); }
+.rule-meta .spacer { margin-left: auto; }
+.switch { position: relative; width: 34px; height: 19px; flex: none; }
+.switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+.switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--line-strong); transition: background .2s; cursor: pointer; }
+.switch span::after { content: ""; position: absolute; width: 13px; height: 13px; left: 3px; top: 3px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); transition: transform .2s cubic-bezier(.2,.8,.2,1); }
+.switch input:checked + span { background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+.switch input:checked + span::after { transform: translateX(15px); }
+.alert-timeline { display: flex; flex-direction: column; gap: 2px; }
+.tl-row { display: grid; grid-template-columns: 9px 1fr auto; gap: 10px; padding: 10px 2px; border-bottom: 1px solid var(--line); align-items: start; }
+.tl-row:last-child { border-bottom: 0; }
+.tl-row .tl-ico { margin-top: 4px; }
+.tl-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.tl-title b { font-size: 12px; font-weight: 600; }
+.tl-title time { font-family: var(--mono); font-size: 10px; color: var(--dim-2); }
+.tl-row p { margin: 3px 0 0; font-size: 11.3px; color: var(--dim); line-height: 1.55; }
+.rule-hint { font-size: 10.5px; color: var(--dim-2); margin-top: 9px; }
+
+/* ---------- reports ---------- */
+.reports-hero { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; }
+.usage-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.usage-cell { border: 1px solid var(--line); border-radius: 11px; padding: 9px 11px; background: var(--card-2); }
+.usage-cell span { font-size: 10px; color: var(--dim-2); display: block; }
+.usage-cell b { font-size: 16px; font-weight: 680; display: block; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.usage-cell small { font-size: 10px; color: var(--dim); }
+.report-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.report-card { padding: 14px 15px; display: flex; flex-direction: column; gap: 8px; }
+.report-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.kind-badge { font-size: 10px; font-weight: 650; padding: 2px 7px; border-radius: 6px; }
+.kind-badge.daily { background: var(--accent-soft); color: var(--accent); }
+.kind-badge.weekly { background: var(--teal-soft); color: var(--accent-2); }
+.kind-badge.alert { background: rgba(245,184,74,.12); color: var(--warn); }
+.kind-badge.device { background: rgba(167,139,250,.12); color: var(--violet); }
+.report-card h4 { margin: 0; font-size: 13px; font-weight: 650; line-height: 1.45; }
+.report-excerpt { margin: 0; font-size: 11.5px; color: var(--dim); line-height: 1.65; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.report-foot { display: flex; align-items: center; gap: 6px; margin-top: auto; padding-top: 4px; font-size: 10.5px; color: var(--dim-2); }
+.badge-ai { font-size: 9.5px; font-weight: 650; letter-spacing: .3px; color: var(--accent-2); background: var(--teal-soft); border: 1px solid color-mix(in srgb, var(--accent-2) 25%, transparent); border-radius: 5px; padding: 1px 5px; }
+
+/* ---------- settings ---------- */
+.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.setting-row { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.setting-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.setting-row .txt { flex: 1; min-width: 0; }
+.setting-row b { display: block; font-size: 12.3px; font-weight: 600; }
+.setting-row p { margin: 2px 0 0; font-size: 11px; color: var(--dim); line-height: 1.5; }
+.setting-field { margin-bottom: 10px; }
+.setting-field label { display: block; font-size: 11px; color: var(--dim); margin-bottom: 4px; }
+.setting-field .input, .setting-field .select { width: 100%; height: 34px; }
+.switch-row { display: flex; align-items: center; gap: 10px; }
+.switch-row .switch { margin-left: auto; }
+
+/* ---------- modal / AI ---------- */
+.mask { position: fixed; inset: 0; z-index: 80; background: rgba(3, 7, 15, .62); backdrop-filter: blur(5px); display: none; align-items: center; justify-content: center; padding: 18px; }
+.mask.show { display: flex; animation: maskIn .18s ease both; }
+@keyframes maskIn { from { opacity: 0; } to { opacity: 1; } }
+.modal { width: min(620px, 100%); max-height: calc(100vh - 50px); overflow: auto; border-radius: 18px; border: 1px solid var(--line-strong); background: var(--card-solid); box-shadow: var(--shadow); padding: 20px; animation: modalPop .24s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes modalPop { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
+.ai-modal { width: min(1020px, 100%); height: min(760px, calc(100vh - 50px)); max-height: none; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ai-head { display: flex; align-items: center; gap: 10px; padding: 13px 16px; border-bottom: 1px solid var(--line); background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 8%, var(--card-solid)), var(--card-solid)); }
+.ai-logo { width: 34px; height: 34px; border-radius: 11px; display: inline-flex; align-items: center; justify-content: center; color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-3) 56%, var(--accent-2)); box-shadow: 0 6px 18px rgba(91,157,255,.28); flex: none; }
+.ai-logo svg { width: 18px; height: 18px; }
+.ai-head h3 { margin: 0; font-size: 14px; font-weight: 680; }
+.ai-head .sub { font-size: 10.8px; color: var(--dim-2); margin-top: 1px; }
+.ai-head .actions { margin-left: auto; display: flex; align-items: center; gap: 7px; }
+.ai-body { flex: 1; min-height: 0; display: flex; }
+.ai-side { width: 322px; flex: 0 0 322px; min-height: 0; display: flex; flex-direction: column; background: var(--bg-elev); border-right: 1px solid var(--line); }
+.ai-side-head { display: flex; align-items: baseline; gap: 7px; padding: 11px 13px 8px; }
+.ai-side-head b { font-size: 12px; }
+.ai-side-head span { font-size: 10px; color: var(--dim-2); }
+.ai-filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 11px 9px; border-bottom: 1px solid var(--line); }
+.ai-filters .select { flex: 1 1 calc(50% - 3px); min-width: 0; height: 29px; font-size: 11px; padding: 0 7px; }
+.ai-filters .input { flex: 1; min-width: 0; height: 29px; font-size: 11px; padding: 0 8px; }
+.ai-log-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; }
+.ai-log-item { display: flex; align-items: flex-start; gap: 8px; padding: 8px; border-radius: 10px; border: 1px solid transparent; cursor: pointer; transition: background .15s, border-color .15s; }
+.ai-log-item:hover { background: var(--card); }
+.ai-log-item.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 28%, transparent); }
+.ai-log-item input { margin: 2px 0 0; accent-color: var(--accent); flex: none; }
+.ai-log-main { min-width: 0; flex: 1; }
+.ai-log-top { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--dim-2); min-width: 0; }
+.ai-log-top .devn { color: var(--txt-2); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; }
+.ai-log-top .tm { margin-left: auto; font-family: var(--mono); white-space: nowrap; font-size: 9.5px; }
+.ai-log-msg { margin-top: 3px; font-size: 11.3px; line-height: 1.45; color: var(--dim); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.ai-chat { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.ai-attached { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 13px; min-height: 43px; border-bottom: 1px solid var(--line); }
+.ai-att-empty { font-size: 10.8px; color: var(--dim-2); }
+.ai-att-label { font-size: 10.8px; color: var(--dim); margin-right: 2px; }
+.ai-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 220px; padding: 2px 4px 2px 8px; border-radius: 999px; font-size: 10.5px; background: var(--accent-soft); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent); }
+.ai-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-chip button { border: 0; background: transparent; color: inherit; width: 16px; height: 16px; padding: 0; border-radius: 50%; font-size: 13px; line-height: 1; opacity: .7; }
+.ai-chip button:hover { opacity: 1; background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.ai-msgs { flex: 1; min-height: 0; overflow-y: auto; padding: 15px 16px; display: flex; flex-direction: column; gap: 11px; scroll-behavior: smooth; }
+.ai-msg { display: flex; align-items: flex-start; gap: 8px; max-width: 92%; animation: msgIn .24s cubic-bezier(.2,.7,.2,1) both; }
+@keyframes msgIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.ai-msg.user { align-self: flex-end; flex-direction: row-reverse; }
+.ai-avatar { width: 25px; height: 25px; flex: none; border-radius: 8px; font-size: 9.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-3)); margin-top: 1px; }
+.ai-bubble { min-width: 0; padding: 9px 12px; border-radius: 13px; font-size: 12.2px; line-height: 1.65; border: 1px solid var(--line); background: var(--card-2); overflow-wrap: anywhere; }
+.ai-msg.user .ai-bubble { color: #fff; border-color: transparent; background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 88%, #0b1630), var(--accent)); white-space: pre-wrap; }
+.ai-bubble.md h2 { font-size: 13.5px; margin: 8px 0 4px; }
+.ai-bubble.md h3 { font-size: 12.6px; margin: 8px 0 4px; }
+.ai-bubble.md h2:first-child, .ai-bubble.md h3:first-child { margin-top: 0; }
+.ai-bubble.md p { margin: 4px 0; }
+.ai-bubble.md ul, .ai-bubble.md ol { margin: 4px 0 6px; padding-left: 19px; }
+.ai-bubble.md li { margin: 2px 0; }
+.ai-bubble.md code { font-family: var(--mono); font-size: 11px; padding: 0 4px; border-radius: 5px; background: var(--card); border: 1px solid var(--line); }
+.ai-bubble.md pre { margin: 6px 0; padding: 8px 10px; border-radius: 9px; background: var(--bg); color: var(--txt-2); overflow: auto; font-size: 10.8px; }
+.ai-bubble.md pre code { background: transparent; border: 0; padding: 0; }
+.ai-mini-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.ai-mini-chip { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.8px; padding: 1px 6px; border-radius: 999px; background: rgba(255,255,255,.17); color: #fff; }
+.ai-suggest { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.ai-suggest button { border: 1px solid var(--line-strong); background: var(--card); color: var(--txt-2); border-radius: 999px; font-size: 10.5px; padding: 4px 9px; transition: .15s; }
+.ai-suggest button:hover { border-color: var(--accent); color: var(--accent); }
+.ai-typing { display: inline-flex; gap: 4px; align-items: center; height: 15px; }
+.ai-typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--dim); animation: typing 1.1s infinite ease-in-out; }
+.ai-typing i:nth-child(2) { animation-delay: .16s; }
+.ai-typing i:nth-child(3) { animation-delay: .32s; }
+@keyframes typing { 0%, 60%, 100% { opacity: .25; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
+.ai-composer { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px 11px; border-top: 1px solid var(--line); background: var(--card-solid); }
+.ai-composer textarea { flex: 1; resize: none; min-height: 42px; max-height: 112px; border-radius: 11px; border: 1px solid var(--line); background: var(--card-2); color: var(--txt); padding: 8px 10px; font-size: 12.2px; line-height: 1.5; outline: 0; }
+.ai-composer textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ai-send { height: 40px; padding: 0 16px; border-radius: 11px; }
+.modal-close { width: 30px; height: 30px; border-radius: 9px; border: 0; background: transparent; color: var(--dim); font-size: 20px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
+.modal-close:hover { background: var(--card-2); color: var(--txt); }
+.report-modal h3 { margin: 0 0 4px; font-size: 15px; }
+.report-modal .meta { font-size: 10.5px; color: var(--dim-2); margin-bottom: 12px; }
+.report-modal .content { font-size: 12.3px; line-height: 1.75; color: var(--txt-2); }
+.report-modal .content h2 { font-size: 14px; margin: 13px 0 5px; color: var(--txt); }
+.report-modal .content h3 { font-size: 12.6px; margin: 10px 0 4px; color: var(--txt); }
+.report-modal .content p { margin: 5px 0; }
+.report-modal .content ul, .report-modal .content ol { margin: 5px 0 8px; padding-left: 20px; }
+.report-modal .content blockquote { margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--card-2); border-radius: 0 8px 8px 0; color: var(--dim); font-size: 11px; }
+.report-modal .content code { font-family: var(--mono); font-size: 11px; background: var(--card-2); padding: 0 4px; border-radius: 4px; }
+
+/* AI 历史对话 */
+.ai-modal { position: relative; }
+.ai-hist-panel { display: none; position: absolute; top: 54px; right: 14px; width: min(340px, calc(100% - 24px)); max-height: min(520px, calc(100% - 90px)); overflow: auto; z-index: 30; background: var(--card-solid); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow); padding: 8px; }
+.ai-hist-panel.show { display: block; animation: modalPop .2s cubic-bezier(.2,.8,.2,1) both; }
+.ai-hist-head { display: flex; align-items: center; gap: 6px; padding: 4px 6px 8px; font-size: 10.5px; color: var(--dim-2); }
+.ai-hist-head b { font-size: 11.5px; color: var(--txt); }
+.ai-hist-head .ai-hist-clear { margin-left: auto; border: 0; background: none; color: var(--dim-2); font-size: 10.5px; padding: 2px 6px; border-radius: 6px; }
+.ai-hist-head .ai-hist-clear:hover { color: var(--danger); background: rgba(255,100,112,.08); }
+.ai-hist-item { display: flex; align-items: flex-start; gap: 6px; padding: 8px 9px; border-radius: 10px; cursor: pointer; border: 1px solid transparent; transition: .15s; }
+.ai-hist-item:hover { background: var(--card-2); border-color: var(--line); }
+.ai-hist-item.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 28%, transparent); }
+.ai-hist-main { flex: 1; min-width: 0; }
+.ai-hist-main b { display: block; font-size: 11.8px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-hist-main small { display: block; font-size: 10px; color: var(--dim-2); margin-top: 2px; }
+.ai-hist-del { flex: none; width: 20px; height: 20px; border: 0; border-radius: 6px; background: transparent; color: var(--dim-2); font-size: 13px; line-height: 1; }
+.ai-hist-del:hover { color: var(--danger); background: rgba(255,100,112,.1); }
+.ai-hist-empty { padding: 22px 10px; text-align: center; font-size: 11px; line-height: 1.7; color: var(--dim-2); }
+
+/* toast */
+#toasts { position: fixed; right: 18px; bottom: 18px; z-index: 120; display: flex; flex-direction: column; gap: 8px; }
+.toast { display: flex; align-items: center; gap: 8px; padding: 9px 13px; border-radius: 11px; border: 1px solid var(--line-strong); background: var(--card-solid); box-shadow: var(--shadow); font-size: 11.8px; animation: toastIn .24s cubic-bezier(.2,.8,.2,1) both; }
+.toast.bad { border-color: rgba(255,100,112,.4); color: #ff9aa2; }
+.toast .tick { width: 16px; height: 16px; border-radius: 50%; background: var(--teal-soft); color: var(--accent-2); display: inline-flex; align-items: center; justify-content: center; font-size: 10px; }
+@keyframes toastIn { from { opacity: 0; transform: translateY(8px) scale(.97); } to { opacity: 1; transform: none; } }
+.overlay-mask { display: none; position: fixed; inset: 0; z-index: 55; background: rgba(0,0,0,.5); backdrop-filter: blur(2px); }
+.overlay-mask.show { display: block; animation: maskIn .18s ease; }
+
+/* responsive */
+@media (max-width: 1180px) {
+  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .device-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-main, .overview-bottom, .reports-hero, .rules-layout { grid-template-columns: minmax(0, 1fr); }
+  .quick-input { display: none; }
+}
+@media (max-width: 820px) {
+  .side { position: fixed; left: 0; top: 0; bottom: 0; width: 248px; transform: translateX(-105%); box-shadow: 0 0 60px rgba(0,0,0,.45); }
+  .side.open { transform: none; }
+  .menu-btn { display: inline-flex; align-items: center; justify-content: center; }
+  .topbar { padding: 11px 13px; gap: 9px; }
+  .title-wrap h1 { font-size: 15.5px; }
+  .title-wrap .sub { display: none; }
+  .status-pill { display: none; }
+  .view { padding: 13px 12px 28px; }
+  .hero-title h2 { font-size: 19px; }
+  .stats-grid { gap: 9px; }
+  .stat-card { padding: 12px 12px 11px; }
+  .stat-value { font-size: 22px; }
+  .stat-spark { display: none; }
+  .trend-svg { height: 176px; }
+  .donut-wrap { flex-direction: column; align-items: flex-start; }
+  .device-grid { grid-template-columns: minmax(0, 1fr); }
+  .report-list, .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .search-top > * { flex: 1 1 100% !important; }
+  .log-thead { display: none; }
+  .log-row { grid-template-columns: 74px 1fr 30px; gap: 6px; }
+  .log-row .dev { grid-column: 2; }
+  .log-row .msg { grid-column: 1 / -1; }
+  .log-row .sev { grid-column: 1 / 2; justify-self: start; margin-top: 4px; }
+  .log-row .chev { grid-column: 3; grid-row: 1; }
+  .log-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .live-row { grid-template-columns: 68px 76px minmax(0, 1fr); }
+  .live-row .tag { display: none; }
+  .live-row .sev { grid-column: 2; grid-row: 2; }
+  .live-row .msg { grid-column: 1 / -1; }
+  .mask { padding: 0; align-items: stretch; justify-content: center; }
+  .mask.chat { align-items: stretch; }
+  .modal { width: 100%; max-width: none; max-height: 92vh; margin: auto 0 0; border-radius: 18px 18px 0 0; padding: 16px; }
+  .modal.ai-modal { width: 100%; height: 100%; max-height: none; margin: 0; border-radius: 0; }
+  .ai-body { flex-direction: column; }
+  .ai-side { width: auto; flex: 0 0 35%; border-right: 0; border-bottom: 1px solid var(--line); max-height: 35%; }
+  .ai-msgs { padding: 12px; }
+  .ai-composer { padding: 8px 9px 10px; }
+  .ai-head { padding: 11px 12px; }
+  .ai-head .sub { max-width: 190px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ai-hist-panel { top: 50px; right: 8px; width: calc(100% - 16px); max-height: 72%; }
+  .rule-head .btn { display: none; }
+}
+@media (max-width: 460px) {
+  .stats-grid { grid-template-columns: minmax(0, 1fr); }
+  .top-right { gap: 5px; }
+  .ai-btn { padding: 6px 10px 6px 8px; font-size: 11.5px; }
+  .icon-round { width: 30px; height: 30px; }
+  .hero-row { align-items: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}
+
+/* ====== 正式版设置页补充样式（与真实应用一致） ====== */
+/* ============================================================
+   Aurora × fnlogs 正式版：补充组件（表单、设置、弹窗、AI 历史等）
+   ============================================================ */
+:root { --bg-soft: var(--card-2); --line-soft: var(--line); }
+
+/* 通用表单控件 */
+input[type="text"], input[type="password"], input[type="number"], select, textarea {
+  background: var(--card-2); border: 1px solid var(--line); border-radius: 9px;
+  padding: 7px 10px; outline: none; color: var(--txt); font-size: 12px; min-width: 0;
+  transition: border-color .16s, box-shadow .16s;
+}
+input[type="text"]:focus, input[type="password"]:focus, input[type="number"]:focus, select:focus, textarea:focus {
+  border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+}
+input::placeholder, textarea::placeholder { color: var(--dim-2); }
+input[readonly], textarea[readonly] { background: color-mix(in srgb, var(--card-2) 70%, var(--bg)); color: var(--dim); }
+textarea { width: 100%; resize: vertical; font-family: var(--mono); font-size: 11.5px; line-height: 1.55; }
+select option, select optgroup { background: var(--card-solid); color: var(--txt); }
+.btn.danger { background: rgba(255,100,112,.14); color: #ff8f97; border: 1px solid rgba(255,100,112,.28); box-shadow: none; }
+.btn.danger:hover { background: rgba(255,100,112,.2); filter: none; }
+.btn:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+.btn.soft { background: var(--accent-soft); color: var(--accent); box-shadow: none; }
+label.check { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--dim); cursor: pointer; }
+label.check input { accent-color: var(--accent); }
+[data-theme="light"] .ai-btn { color: #fff; }
+code { font-family: var(--mono); font-size: 11px; background: var(--card-2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; color: var(--txt-2); }
+.dim { color: var(--dim-2); }
+.mono { font-family: var(--mono); }
+.trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty { text-align: center; color: var(--dim); padding: 34px 12px; font-size: 12px; line-height: 1.7; }
+.empty b { display: block; color: var(--txt-2); font-size: 13px; margin-bottom: 3px; }
+mark { background: rgba(91,157,255,.28); color: inherit; border-radius: 3px; padding: 0 2px; }
+
+/* 弹窗内容补充 */
+.modal h3 { margin: 0 0 4px; font-size: 15px; font-weight: 680; }
+.modal .sub { font-size: 11px; color: var(--dim-2); margin-bottom: 12px; line-height: 1.6; }
+.modal .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.modal.wide { width: min(840px, 100%); }
+.report-modal .content blockquote { border-left-color: var(--accent); }
+.report-modal .content table, .md table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 11.5px; }
+.report-modal .content th, .report-modal .content td, .md th, .md td { border: 1px solid var(--line); padding: 5px 8px; text-align: left; }
+.report-modal .content th, .md th { background: var(--card-2); color: var(--txt-2); font-weight: 600; }
+.report-modal .content pre, .md pre { margin: 7px 0; padding: 9px 11px; border-radius: 9px; background: var(--bg-elev); border: 1px solid var(--line); overflow: auto; font-family: var(--mono); font-size: 11px; line-height: 1.55; }
+.report-modal .content hr, .md hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+.report-modal .content strong, .md strong { color: var(--txt); }
+.report-modal .content a, .md a { color: var(--accent); }
+
+/* 单框多选下拉（沿用旧类名，配色随 Aurora） */
+.combo { position: relative; display: inline-flex; min-width: 176px; }
+.combo .combo-input { width: 100%; min-width: 0; padding: 6px 30px 6px 9px; cursor: pointer; text-overflow: ellipsis; font-size: 11.5px; height: 32px; }
+.combo .combo-input[readonly] { caret-color: transparent; }
+.combo .combo-btn { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; background: none; border: 0; padding: 0; color: var(--dim); cursor: pointer; border-radius: 7px; }
+.combo .combo-btn:hover { color: var(--accent); background: var(--accent-soft); }
+.combo .combo-btn svg { width: 13px; height: 13px; transition: transform .15s ease; }
+.combo.open .combo-btn svg { transform: rotate(180deg); }
+.combo .combo-list { display: none; position: absolute; left: 0; top: calc(100% + 4px); z-index: 45; min-width: 100%; width: max-content; max-width: min(360px, 80vw); max-height: 280px; overflow-y: auto; background: var(--card-solid); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow); padding: 4px; }
+.combo.open .combo-list { display: block; }
+.fld .combo .combo-list { left: auto; right: 0; }
+.combo-opt { display: flex; align-items: center; gap: 7px; padding: 7px 9px; border-radius: 7px; font-size: 12px; color: var(--txt); cursor: pointer; white-space: nowrap; }
+.combo-opt > span { overflow: hidden; text-overflow: ellipsis; }
+.combo-opt:hover { background: var(--card-2); }
+.combo-opt.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.combo-opt.empty { color: var(--dim); }
+.combo-ck { flex: none; width: 13px; height: 13px; border-radius: 4px; position: relative; border: 1px solid var(--line-strong); background: var(--card-2); }
+.combo-opt.on .combo-ck { background: var(--accent); border-color: var(--accent); }
+.combo-opt.on .combo-ck::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid #fff; border-width: 0 1.8px 1.8px 0; transform: rotate(45deg); }
+.combo-opt.empty .combo-ck { display: none; }
+.combo-tip { padding: 6px 9px 3px; margin-top: 4px; border-top: 1px solid var(--line); font-size: 10.5px; color: var(--dim-2); }
+.combo-none { padding: 8px 9px; font-size: 11.5px; color: var(--dim); }
+
+/* ---------- 设置页 ---------- */
+.settings-grid { align-items: start; }
+.settings-grid > .card-wide { grid-column: 1 / -1; }
+.form-rows { display: flex; flex-direction: column; gap: 11px; }
+.form-rows .row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+label.fld { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--dim); }
+label.fld > span { color: var(--dim); line-height: 1.5; }
+label.fld > input, label.fld > select, label.fld > textarea { width: 100%; }
+.hint-tip { font-size: 11px; color: var(--dim-2); line-height: 1.65; margin: 0; }
+.hint-tip b { color: var(--txt-2); font-weight: 600; }
+.risk-box { border: 1px solid rgba(245,184,74,.32); background: rgba(245,184,74,.07); border-radius: 11px; padding: 10px 12px; }
+.risk-box .check { color: var(--txt-2); font-size: 12px; align-items: flex-start; line-height: 1.55; }
+.risk-box .check input { margin-top: 3px; }
+.risk-tip { margin: 7px 0 0; font-size: 11px; line-height: 1.7; color: #d9b06a; }
+.risk-tip b { color: #ffc56f; }
+[data-theme="light"] .risk-box { border-color: rgba(180,83,9,.3); background: rgba(245,158,11,.1); }
+[data-theme="light"] .risk-tip { color: #8a5a00; }
+[data-theme="light"] .risk-tip b { color: #a04000; }
+.access-box { border: 1px solid var(--line); background: var(--card-2); border-radius: 11px; padding: 11px 12px; }
+.access-box .check { color: var(--txt-2); align-items: flex-start; }
+.access-box .check input { margin-top: 3px; }
+.access-box .hint-tip { margin-top: 6px; }
+.arch-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 9px 4px; border-bottom: 1px solid var(--line); }
+.arch-row:last-child { border-bottom: 0; }
+.arch-name { font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; line-height: 1.45; color: var(--txt-2); }
+.arch-name .fmt { font-family: var(--sans); color: var(--dim-2); font-size: 10px; margin-left: 4px; }
+.arch-meta { grid-column: 1 / -1; color: var(--dim-2); font-size: 10.5px; }
+.arch-acts { display: flex; gap: 6px; justify-content: flex-end; align-self: start; }
+.arch-acts .btn { padding: 3px 8px; font-size: 10.5px; text-decoration: none; }
+pre.code { background: var(--bg-elev); border: 1px solid var(--line); border-radius: 11px; padding: 11px 12px; padding-right: 56px; overflow: auto; font-family: var(--mono); font-size: 11px; color: var(--dim); margin: 0; line-height: 1.65; position: relative; max-height: 260px; }
+pre.code .cp { position: absolute; top: 7px; right: 7px; background: var(--card); border: 1px solid var(--line); color: var(--dim); border-radius: 6px; padding: 2px 8px; font-size: 10.5px; cursor: pointer; }
+pre.code .cp:hover { color: var(--accent); border-color: var(--accent); }
+.tabs { display: flex; gap: 4px; margin-bottom: 10px; flex-wrap: wrap; }
+.tabs button { background: none; border: 0; color: var(--dim); padding: 5px 10px; cursor: pointer; border-radius: 8px; font-size: 11.5px; transition: .15s; }
+.tabs button:hover { color: var(--txt); background: var(--card-2); }
+.tabs button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.save-bar { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 16px; position: sticky; bottom: 0; padding: 10px 0 4px; background: linear-gradient(180deg, transparent, var(--bg) 40%); z-index: 10; }
+.plain-row { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+.set-sep { border: 0; border-top: 1px solid var(--line); margin: 3px 0; }
+
+/* ---------- 设备页补充 ---------- */
+.device-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+.device-actions .btn { padding: 2px 7px; font-size: 10.5px; border-radius: 7px; background: transparent; border: 1px solid var(--line); color: var(--dim); box-shadow: none; font-weight: 500; }
+.device-actions .btn:hover { color: var(--txt); border-color: var(--line-strong); background: var(--card-2); filter: none; }
+.device-actions .btn.ai { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); background: var(--accent-soft); }
+.device-actions .btn.del:hover { color: var(--danger); border-color: rgba(255,100,112,.4); background: rgba(255,100,112,.08); }
+.device-name .muted-tag { font-size: 9.5px; color: var(--dim-2); border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; margin-left: 4px; }
+.device-foot .last { min-width: 0; }
+
+/* ---------- 规则 / 告警 补充 ---------- */
+.rule-hint { padding: 0 17px 12px; }
+.rule-meta .btn { padding: 2px 7px; font-size: 10.5px; border-radius: 7px; box-shadow: none; }
+.rule-meta .btn.ai { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); background: var(--accent-soft); }
+.rule-meta .btn.danger-soft { color: var(--danger); border-color: rgba(255,100,112,.3); background: rgba(255,100,112,.08); }
+.tl-row .tl-body { min-width: 0; }
+.tl-row .tl-acts { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.tl-row .tl-acts .btn { padding: 2px 8px; font-size: 10.5px; }
+.alert-advice { grid-column: 1 / -1; margin: 4px 0 2px; padding: 10px 12px; border-radius: 11px; background: var(--bg-elev); border: 1px solid var(--line); font-size: 12px; line-height: 1.7; }
+.alert-advice h2 { font-size: 13px; margin: 8px 0 4px; }
+.alert-advice h3 { font-size: 12px; margin: 7px 0 3px; }
+.alert-advice p { margin: 4px 0; }
+.alert-advice ul, .alert-advice ol { margin: 4px 0 6px; padding-left: 19px; }
+
+/* ---------- 报告页补充 ---------- */
+.reports-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.reports-toolbar .combo { min-width: 190px; }
+.reports-toolbar .combo .combo-input { height: 30px; font-size: 11.5px; }
+.reports-toolbar .spacer { flex: 1; }
+.report-hint { font-size: 10.8px; color: var(--dim-2); margin: -4px 0 12px; line-height: 1.6; }
+.usage-cell .mini-bar { height: 4px; border-radius: 4px; background: var(--line); margin-top: 6px; overflow: hidden; }
+.usage-cell .mini-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); border-radius: 4px; }
+.au-models { display: flex; flex-direction: column; gap: 6px; margin-top: 11px; }
+.au-model-row { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 10px; align-items: center; padding: 7px 9px; border-radius: 9px; background: var(--card-2); border: 1px solid var(--line); font-size: 11px; }
+.au-model-row .nm { font-family: var(--mono); color: var(--txt-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.au-model-row .tk { color: var(--dim-2); white-space: nowrap; }
+.au-model-row .cost { font-family: var(--mono); color: var(--txt); }
+.report-foot .btn { padding: 2px 9px; font-size: 10.5px; }
+
+/* ---------- AI 对话补充 ---------- */
+.ai-modal { position: relative; }
+.ai-btn.soft { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+.ai-warn { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 11px; color: var(--warn); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-msg.err .ai-bubble { border-color: rgba(255,100,112,.35); background: rgba(255,100,112,.06); }
+.ai-qrow { display: flex; gap: 6px; flex: 1 1 100%; }
+.ai-qrow .input { flex: 1; min-width: 0; height: 29px; font-size: 11px; padding: 0 8px; }
+.ai-qrow .btn { flex: none; }
+.ai-msgs .ai-suggest { margin-top: 9px; }
+.ai-hist-panel { display: none; position: absolute; top: 54px; right: 14px; width: min(340px, calc(100% - 24px)); max-height: min(520px, calc(100% - 90px)); overflow: auto; z-index: 30; background: var(--card-solid); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow); padding: 8px; }
+.ai-hist-panel.show { display: block; animation: modalPop .2s cubic-bezier(.2,.8,.2,1) both; }
+.ai-hist-head { display: flex; align-items: center; gap: 6px; padding: 4px 6px 8px; font-size: 10.5px; color: var(--dim-2); }
+.ai-hist-head b { font-size: 11.5px; color: var(--txt); }
+.ai-hist-clear { margin-left: auto; border: 0; background: none; color: var(--dim-2); font-size: 10.5px; padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+.ai-hist-clear:hover { color: var(--danger); background: rgba(255,100,112,.08); }
+.ai-hist-item { display: flex; align-items: flex-start; gap: 6px; padding: 8px 9px; border-radius: 10px; cursor: pointer; border: 1px solid transparent; transition: .15s; }
+.ai-hist-item:hover { background: var(--card-2); border-color: var(--line); }
+.ai-hist-item.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 28%, transparent); }
+.ai-hist-main { flex: 1; min-width: 0; }
+.ai-hist-main b { display: block; font-size: 11.6px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-hist-main small { display: block; font-size: 10px; color: var(--dim-2); margin-top: 2px; }
+.ai-hist-del { flex: none; width: 20px; height: 20px; border: 0; border-radius: 6px; background: transparent; color: var(--dim-2); font-size: 13px; line-height: 1; cursor: pointer; }
+.ai-hist-del:hover { color: var(--danger); background: rgba(255,100,112,.1); }
+.ai-hist-empty { padding: 22px 10px; text-align: center; font-size: 11px; line-height: 1.7; color: var(--dim-2); }
+
+/* ---------- 移动端补充 ---------- */
+@media (max-width: 820px) {
+  .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .form-rows .row2 { grid-template-columns: minmax(0, 1fr); }
+  .search-top > * { flex: 1 1 100% !important; }
+  .ai-hist-panel { top: 50px; right: 8px; width: calc(100% - 16px); max-height: 72%; }
+  .save-bar { padding-bottom: 10px; }
+  .reports-toolbar > * { flex: 1 1 auto; }
+  .reports-toolbar .spacer { display: none; }
+  .device-actions .btn { padding: 3px 8px; font-size: 10.8px; }
+  .tl-row { grid-template-columns: 9px 1fr; }
+  .tl-row .tl-acts { grid-column: 1 / -1; justify-content: flex-start; padding-left: 19px; }
+}
+@media (max-width: 460px) {
+  .ai-head .actions .btn span.lbl { display: none; }
+}
+
+/* ---------- 收尾修正 ---------- */
+.tl-row p { white-space: pre-line; }
+.ai-hist-panel { top: 62px; }
+.search-meta .btn { flex: none; margin-left: 6px; }
+.rule-head .switch { margin-left: auto; }
+.stat-foot .delta.up { white-space: nowrap; }
+@media (max-width: 820px) {
+  .ai-hist-panel { top: 52px; }
+  .section-head { flex-wrap: wrap; align-items: flex-start; }
+  .section-head .right { flex-wrap: wrap; margin-left: 0; }
+  .search-meta { flex-wrap: wrap; row-gap: 4px; }
+  .search-meta .btn { margin-left: auto; }
+  .ai-head { gap: 8px; padding: 10px 10px; }
+  .ai-logo { width: 30px; height: 30px; }
+  .ai-head h3 { font-size: 12.5px; white-space: nowrap; }
+  .ai-head .sub { max-width: 118px; }
+  .ai-head .actions { gap: 4px; }
+  .ai-head .actions .btn { padding: 3px 6px; font-size: 10.5px; }
+  .overview-bottom, .reports-hero { grid-template-columns: minmax(0, 1fr); }
+  .live-feed { max-height: calc(100vh - 240px); }
+  .view { padding-bottom: 46px; }
+}
+
+/* ============================================================
+   设置页统一风格（Aurora：卡片头分隔线、开关统一为胶囊、控件同高）
+   ============================================================ */
+.view[data-view="settings"] { max-width: 1180px; }
+.settings-grid { gap: 14px; }
+.settings-grid .card { overflow: visible; }
+.settings-grid .card-head { padding: 14px 17px 12px; border-bottom: 1px solid var(--line); }
+.settings-grid .card-head h3 { font-size: 13.5px; }
+.settings-grid .card-head .sub, .settings-grid .card-head .hint { font-size: 10.5px; color: var(--dim-2); }
+.settings-grid .card-body { padding: 14px 17px 16px; }
+.settings-grid .form-rows { gap: 12px; }
+.settings-grid .form-rows .row2 { gap: 12px; }
+.settings-grid .card-head + .card-body { padding-top: 13px; }
+label.fld { gap: 6px; font-size: 11.5px; }
+label.fld > span { font-size: 11.5px; color: var(--dim); }
+label.fld > input, label.fld > select { height: 34px; border-radius: 10px; padding: 0 10px; }
+label.fld > textarea { border-radius: 10px; padding: 8px 10px; }
+label.fld > div > input { height: 34px; border-radius: 10px; }
+.form-rows .plain-row { gap: 10px 20px; }
+label.check { color: var(--txt-2); font-size: 11.8px; }
+
+/* 胶囊开关（应用到 .ui-sw 的复选框） */
+input[type="checkbox"].ui-sw {
+  appearance: none; -webkit-appearance: none; flex: none; margin: 0;
+  width: 32px; height: 18px; border-radius: 999px; border: 0; padding: 0;
+  background: var(--line-strong); position: relative; cursor: pointer; outline: 0;
+  transition: background .2s ease, box-shadow .2s ease;
+}
+input[type="checkbox"].ui-sw::after {
+  content: ""; position: absolute; width: 12px; height: 12px; border-radius: 50%;
+  left: 3px; top: 3px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3);
+  transition: transform .2s cubic-bezier(.2, .8, .2, 1);
+}
+input[type="checkbox"].ui-sw:checked { background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+input[type="checkbox"].ui-sw:checked::after { transform: translateX(14px); }
+input[type="checkbox"].ui-sw:focus-visible { box-shadow: 0 0 0 3px var(--accent-soft); }
+[data-theme="light"] input[type="checkbox"].ui-sw:not(:checked) { background: rgba(25, 48, 88, .22); }
+.risk-box .check { align-items: center; }
+.risk-box input.ui-sw { margin-top: 0; }
+.access-box .check { align-items: center; }
+.access-box input.ui-sw { margin-top: 0; }
+
+/* 底部保存条：统一为浮层卡片，与上方卡片同语言 */
+.save-bar {
+  position: sticky; bottom: 10px; margin-top: 14px; display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px 10px 15px; border: 1px solid var(--line); border-radius: 14px;
+  background: color-mix(in srgb, var(--card-solid) 90%, transparent); backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-soft); z-index: 10;
+}
+.save-bar .hint-tip { margin-right: auto; font-size: 11px; }
+.save-bar .btn { min-width: 84px; }
+
+/* 概览/设备/规则等页内的按钮高度统一 */
+.btn { min-height: 30px; }
+.btn.sm { min-height: 26px; }
+.rule-meta .btn { min-height: 24px; }
+.device-actions .btn { min-height: 24px; }
+@media (max-width: 820px) {
+  .save-bar { bottom: 6px; flex-wrap: wrap; }
+  .save-bar .hint-tip { flex: 1 1 100%; margin: 0 0 2px; }
+  .save-bar .btn { flex: 1; }
+}
+
+.arch-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 2px 0; flex-wrap: wrap; border-top: 1px dashed var(--line); margin-top: 6px; }
+.arch-modal-list { max-height: 56vh; overflow: auto; padding-right: 4px; }
+
+/* ============================================================
+   侧栏折叠（桌面端收成图标栏）
+   ============================================================ */
+.side-collapse {
+  margin-left: auto; width: 26px; height: 26px; flex: none; padding: 0;
+  border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--dim);
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  transition: color .16s, background .16s, border-color .16s;
+}
+.side-collapse:hover { color: var(--accent); background: var(--accent-soft); border-color: var(--line); }
+.side-collapse svg { width: 15px; height: 15px; transition: transform .22s cubic-bezier(.2, .8, .2, 1); }
+.app.collapsed .side-collapse svg { transform: rotate(180deg); }
+@media (min-width: 821px) {
+  .side { transition: width .24s cubic-bezier(.2, .8, .2, 1), flex-basis .24s cubic-bezier(.2, .8, .2, 1), padding .24s cubic-bezier(.2, .8, .2, 1), background .25s ease, transform .26s cubic-bezier(.2, .8, .2, 1); }
+  .app.collapsed .side { width: 68px; flex-basis: 68px; padding: 16px 10px 12px; gap: 10px; }
+  .app.collapsed .brand { flex-direction: column; align-items: center; gap: 8px; padding: 0 0 6px; }
+  .app.collapsed .brand > div { display: none; }
+  .app.collapsed .brand-mark { width: 34px; height: 34px; }
+  .app.collapsed .side-collapse { margin-left: 0; }
+  .app.collapsed .nav-label { display: none; }
+  .app.collapsed .nav-group + .nav-group { border-top: 1px solid var(--line); padding-top: 6px; }
+  .app.collapsed .nav-btn { justify-content: center; padding: 10px 0; }
+  .app.collapsed .nav-btn span, .app.collapsed .nav-btn .count, .app.collapsed .nav-btn .new-tag { display: none; }
+  .app.collapsed .nav-btn svg { width: 18px; height: 18px; }
+  .app.collapsed .nav-btn::before { display: none; }
+  .app.collapsed .side-foot .storage-card, .app.collapsed .side-foot .side-links { display: none; }
+  .app.collapsed .side-foot .ghost-btn span { display: none; }
+  .app.collapsed .side-foot .ghost-btn { padding: 8px 0; }
+}
+@media (max-width: 820px) {
+  .side-collapse { display: none; }
+}
+
+
+/* ============================================================
+   弹窗关闭动画（淡出 + 轻微下沉缩放）
+   ============================================================ */
+@keyframes maskOut { from { opacity: 1; } to { opacity: 0; } }
+@keyframes modalOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(8px) scale(.985); } }
+.mask.closing { animation: maskOut .18s ease both; pointer-events: none; }
+.mask.closing .modal { animation: modalOut .18s cubic-bezier(.3, 0, .2, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .mask.closing, .mask.closing .modal { animation-duration: .001ms !important; }
+}
+
+
+/* ---------- 生成报告弹窗（与正式版一致） ---------- */
+.rg-sec-title { font-size: 11.5px; color: var(--dim); margin-bottom: 7px; }
+.rg-sec-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--card-2); }
+.rg-sec-grid .check { gap: 8px; color: var(--txt-2); }
+.kind-badge.custom { background: rgba(124, 196, 255, .12); color: var(--info); }
+input[type="date"] { background: var(--card-2); border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; height: 34px; color: var(--txt); color-scheme: dark; outline: 0; font-family: var(--sans); font-size: 12px; width: 100%; }
+[data-theme="light"] input[type="date"] { color-scheme: light; }
+@media (max-width: 820px) { .rg-sec-grid { grid-template-columns: minmax(0, 1fr); } }
+
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- ============ Sidebar ============ -->
+  <aside class="side" id="side">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <rect x="1" y="1" width="38" height="38" rx="11" fill="url(#lg)"/>
+        <path d="M11 13h18M11 20h12M11 27h15" stroke="#fff" stroke-width="2.7" stroke-linecap="round" opacity=".94"/>
+        <circle cx="29" cy="25" r="3.7" fill="#fff" opacity=".95"/>
+        <defs><linearGradient id="lg" x1="0" y1="0" x2="40" y2="40"><stop stop-color="#4f8dff"/><stop offset=".55" stop-color="#6f7cff"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>
+      </svg>
+      <div>
+        <b>日志中心</b>
+        <small>fnlogs · NAS log hub</small>
+      </div>
+      <button class="side-collapse" id="sideCollapseBtn" type="button" title="折叠菜单栏" aria-label="折叠菜单栏">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m11 17-5-5 5-5M18 17l-5-5 5-5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">监控</div>
+      <button class="nav-btn active" data-view="overview" title="概览">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg>
+        <span>概览</span>
+      </button>
+      <button class="nav-btn" data-view="live" title="实时日志">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12h4l2.4-6 4 12L16 12h5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>实时日志</span>
+        <span class="count">24/s</span>
+      </button>
+      <button class="nav-btn" data-view="search" title="搜索">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5" stroke-linecap="round"/></svg>
+        <span>搜索</span>
+      </button>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">管理</div>
+      <button class="nav-btn" data-view="devices" title="设备">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4" stroke-linecap="round"/></svg>
+        <span>设备</span><span class="count">6</span>
+      </button>
+      <button class="nav-btn" data-view="rules" title="告警与规则">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7Z" stroke-linejoin="round"/><path d="M10.5 20a2 2 0 0 0 3 0" stroke-linecap="round"/></svg>
+        <span>告警与规则</span><span class="count">3</span>
+      </button>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">智能</div>
+      <button class="nav-btn" data-view="reports" title="AI 报告">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 3h7l4 4v14H7z" stroke-linejoin="round"/><path d="M14 3v4h4M10 12h6M10 16h4" stroke-linecap="round"/></svg>
+        <span>AI 报告</span><span class="new-tag">AI</span>
+      </button>
+      <button class="nav-btn" data-view="settings" title="设置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.2M12 18.8V21M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M3 12h2.2M18.8 12H21M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" stroke-linecap="round"/></svg>
+        <span>设置</span>
+      </button>
+    </div>
+
+    <div class="side-foot">
+      <div class="storage-card">
+        <div class="row"><span>存储占用</span><b>4.2 / 8 GB</b></div>
+        <div class="storage-bar"><i></i></div>
+        <div class="row" style="margin-top:6px;font-size:10px;color:var(--dim-2)"><span>SQLite + FTS5</span><span>保留 30 天</span></div>
+      </div>
+      <div class="side-actions">
+        <button class="ghost-btn" id="themeBtn" style="flex:1" type="button">
+          <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z" stroke-linejoin="round"/></svg>
+          <span id="themeLabel">深色</span>
+        </button>
+      </div>
+      <a class="ack-link" href="https://github.com/smiledeg/fnlogs" target="_blank" rel="noopener">界面 Demo · fnlogs 1.7.7</a>
+    </div>
+  </aside>
+  <div class="overlay-mask" id="sideMask"></div>
+
+  <!-- ============ Main ============ -->
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-btn" id="menuBtn" aria-label="打开导航">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16" stroke-linecap="round"/></svg>
+      </button>
+      <div class="title-wrap">
+        <h1><span id="pageTitle">概览</span><span class="demo-tag">DEMO</span></h1>
+        <div class="sub" id="pageSub">一眼看清谁在发日志、发了多少</div>
+      </div>
+      <div class="top-right">
+        <div class="quick-input" id="quickSearch" title="跳到搜索">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5" stroke-linecap="round"/></svg>
+          <span>搜索日志、设备…</span><kbd>⌘ K</kbd>
+        </div>
+        <button class="ai-btn" id="aiBtn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3a7 7 0 0 0-4.2 12.6c.5.4.7 1 .7 1.6v.3h7v-.3c0-.6.2-1.2.7-1.6A7 7 0 0 0 12 3Z" stroke-linejoin="round"/><path d="M9.6 20h4.8M10.5 22h3" stroke-linecap="round"/><path d="M9.7 10.2c.2-1 1.1-1.7 2.1-1.7 1.3 0 2.2.8 2.2 1.9 0 1-.6 1.5-1.3 2-.5.3-.7.6-.7 1.2" stroke-linecap="round"/></svg>
+          <span>问 AI</span>
+        </button>
+        <span class="status-pill"><i class="dot"></i>运行中 · 24/s</span>
+        <button class="icon-round" id="refreshBtn" title="刷新当前页" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 11a8 8 0 1 0-2.3 5.7" stroke-linecap="round"/><path d="M20 5v6h-6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="view-wrap" id="viewWrap">
+      <!-- ================= Overview ================= -->
+      <section class="view active" data-view="overview">
+        <div class="hero-row">
+          <div class="hero-title">
+            <h2>晚上好，<span>欢迎回来</span></h2>
+            <p>过去 24 小时共接收 248,614 条日志 · 最后更新于 <span id="heroTime">刚刚</span></p>
+          </div>
+          <div class="seg" id="rangeSeg">
+            <button data-range="24h" class="on">24 小时</button>
+            <button data-range="7d">7 天</button>
+            <button data-range="30d">30 天</button>
+          </div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="card hover stat-card" style="--c: var(--accent); --c-soft: var(--accent-soft);">
+            <div class="stat-top"><span class="stat-label"><span class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 18V9M10 18V5M16 18v-7M22 18H2" stroke-linecap="round"/></svg></span>今日入库</span></div>
+            <div class="stat-value" id="statTotal">248,614<small>条</small></div>
+            <div class="stat-foot"><span class="delta up">▲ 12.4%</span><span>较昨日</span></div>
+            <svg class="stat-spark" viewBox="0 0 80 28"><path d="M2 22 12 18 22 20 32 11 42 14 52 7 62 10 78 3"/></svg>
+          </div>
+          <div class="card hover stat-card" style="--c: var(--accent-2); --c-soft: var(--teal-soft); --glow-c: rgba(45,212,191,.16);">
+            <div class="stat-top"><span class="stat-label"><span class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4" stroke-linecap="round"/></svg></span>活跃设备</span></div>
+            <div class="stat-value">6<small>台 / 共 6 台</small></div>
+            <div class="stat-foot"><span class="delta up">▲ 1 台</span><span>新设备 cam-garage 上线</span></div>
+            <svg class="stat-spark" viewBox="0 0 80 28"><path d="M2 20 14 18 24 20 34 14 44 16 54 9 66 11 78 6"/></svg>
+          </div>
+          <div class="card hover stat-card" style="--c: var(--warn); --c-soft: rgba(245,184,74,.13); --glow-c: rgba(245,184,74,.16);">
+            <div class="stat-top"><span class="stat-label"><span class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 4 2.8 20h18.4L12 4Z" stroke-linejoin="round"/><path d="M12 10v4M12 17.2v.4" stroke-linecap="round"/></svg></span>今日告警</span></div>
+            <div class="stat-value">7<small>条</small></div>
+            <div class="stat-foot"><span class="delta down">▲ 3</span><span>其中 2 条已由 AI 给出建议</span></div>
+            <svg class="stat-spark" viewBox="0 0 80 28"><path d="M2 24 14 22 24 23 34 15 44 18 54 6 66 12 78 8"/></svg>
+          </div>
+          <div class="card hover stat-card" style="--c: var(--violet); --c-soft: rgba(167,139,250,.13); --glow-c: rgba(167,139,250,.16);">
+            <div class="stat-top"><span class="stat-label"><span class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg></span>存储占用</span></div>
+            <div class="stat-value">4.2<small>GB / 8 GB</small></div>
+            <div class="stat-foot"><span class="delta up">53%</span><span>自动归档将在 12 天后触发</span></div>
+            <svg class="stat-spark" viewBox="0 0 80 28"><path d="M2 8 14 9 24 12 34 12 44 16 54 17 66 20 78 21"/></svg>
+          </div>
+        </div>
+
+        <div class="overview-main">
+          <div class="card trend-card">
+            <div class="card-head">
+              <h3>日志趋势</h3>
+              <span class="sub" id="trendSub">按小时聚合 · 24 小时</span>
+            </div>
+            <div class="trend-wrap">
+              <svg class="trend-svg" id="trendSvg" viewBox="0 0 720 230" preserveAspectRatio="none" aria-label="日志趋势图"></svg>
+            </div>
+            <div class="trend-legend">
+              <span><i style="background:var(--accent)"></i>入库量</span>
+              <span><i style="background:var(--accent-2)"></i>异常日志（warning+）</span>
+              <span style="margin-left:auto;color:var(--dim-2)">单位：条 / 小时</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>级别分布</h3><span class="sub">近 24 小时</span></div>
+            <div class="donut-wrap">
+              <div class="donut-box">
+                <svg id="donutSvg" viewBox="0 0 148 148"></svg>
+                <div class="donut-center"><b id="donutTotal">248.6K</b><span>总日志</span></div>
+              </div>
+              <div class="legend-list" id="sevLegend"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="overview-bottom">
+          <div class="card">
+            <div class="card-head"><h3>设备日志量 Top</h3><span class="sub">近 24 小时</span></div>
+            <div class="card-body rank-list" id="deviceRank"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>最近告警</h3><span class="sub">视图 →</span></div>
+            <div class="card-body alert-mini" id="alertMini"></div>
+          </div>
+        </div>
+
+        <div class="ai-spotlight" style="margin-top:14px">
+          <div class="tag"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a7 7 0 0 0-4.2 12.6c.5.4.7 1 .7 1.6v.3h7v-.3c0-.6.2-1.2.7-1.6A7 7 0 0 0 12 3Z"/></svg> AI INSIGHT · 智能洞察</div>
+          <h4>检测到「监控 NVR」在 15 分钟前出现 2 条新的错误</h4>
+          <p>最近 1 小时 NVR 的警告日志较平时上升 38%，主要是存储写入超时；可以点「问 AI」并勾选对应日志，快速获取原因与排查步骤。</p>
+          <div class="ai-suggest-row">
+            <button class="suggest-chip" data-ai-open="device" data-device="nvr-01">问 AI：NVR 为什么一直告警</button>
+            <button class="suggest-chip" data-ai-open="all">总结最近 24 小时的异常</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= Live ================= -->
+      <section class="view" data-view="live">
+        <div class="toolbar-row">
+          <span class="live-indicator"><i class="dot"></i> SSE 实时推送中</span>
+          <span class="chip mono" id="liveCount">已接收 12 条</span>
+          <span style="flex:1"></span>
+          <select class="select" id="liveDev"><option value="">全部设备</option></select>
+          <select class="select" id="liveSev">
+            <option value="">全部级别</option><option value="err">错误及以上</option>
+            <option value="warn">警告及以上</option><option value="info">信息及以上</option>
+          </select>
+          <input class="input" id="liveQ" placeholder="关键词过滤，回车生效" style="width:190px">
+          <button class="btn ghost sm" id="livePause">暂停</button>
+          <button class="btn ghost sm" id="liveClear">清空</button>
+        </div>
+        <div class="live-shell">
+          <div class="live-bar">
+            <span class="live-indicator"><i class="dot"></i> LIVE</span>
+            <span>实时日志流 · 新日志从顶部进入</span>
+            <span class="live-rate" id="liveRate">≈ 24 条/秒 · SSE</span>
+          </div>
+          <div class="live-feed" id="liveFeed"></div>
+        </div>
+      </section>
+
+      <!-- ================= Search ================= -->
+      <section class="view" data-view="search">
+        <div class="card search-panel">
+          <div class="search-top">
+            <div class="seg" id="searchRange">
+              <button data-r="15m">15 分钟</button><button data-r="1h">1 小时</button>
+              <button data-r="6h">6 小时</button><button data-r="24h" class="on">24 小时</button>
+              <button data-r="7d">7 天</button><button data-r="all">全部</button>
+            </div>
+            <select class="select" id="searchDev"><option value="">全部设备</option></select>
+            <select class="select" id="searchSev">
+              <option value="">全部级别</option><option value="err">错误及以上</option>
+              <option value="warn">警告及以上</option><option value="info">信息</option>
+            </select>
+            <input class="input" id="searchQ" placeholder="关键词，多词空格分隔（AND）" style="flex:1;min-width:180px">
+            <label class="chip" style="cursor:pointer"><input type="checkbox" id="searchRegex" style="accent-color:var(--accent)"> 正则</label>
+            <button class="btn sm" id="searchGo">搜索</button>
+          </div>
+          <div class="search-meta"><span id="searchCount">共 0 条结果</span><span>·</span><span>全文索引 FTS5 trigram</span><span style="margin-left:auto;color:var(--dim-2)">点击任意行展开详情</span></div>
+        </div>
+        <div class="log-table card" style="padding:0;overflow:hidden">
+          <div class="log-thead"><span>时间</span><span>设备</span><span>级别</span><span>内容</span><span></span></div>
+          <div id="searchList"></div>
+        </div>
+      </section>
+
+      <!-- ================= Devices ================= -->
+      <section class="view" data-view="devices">
+        <div class="section-head">
+          <div><h2>已发现的设备</h2><p>设备由上报日志自动发现；演示数据均为虚构</p></div>
+          <div class="right"><button class="btn ghost sm" id="devAddMock">刷新状态</button></div>
+        </div>
+        <div class="summary-strip">
+          <span class="summary-chip"><i class="dot ok"></i><b>5</b> 台在线</span>
+          <span class="summary-chip"><i class="dot warn"></i><b>1</b> 台需关注</span>
+          <span class="summary-chip"><i class="dot"></i><b>6</b> 台设备累计 248,614 条日志</span>
+          <span class="summary-chip">自动归并 <b>已开启</b></span>
+        </div>
+        <div class="device-grid" id="deviceGrid"></div>
+      </section>
+
+      <!-- ================= Rules ================= -->
+      <section class="view" data-view="rules">
+        <div class="section-head">
+          <div><h2>告警与推送规则</h2><p>新日志入库实时匹配关键词，命中后进入合并窗口统一推送</p></div>
+          <div class="right"><button class="btn" id="newRuleBtn">＋ 新建规则</button></div>
+        </div>
+        <div class="rules-layout">
+          <div class="rule-list" id="ruleList"></div>
+          <div class="card">
+            <div class="card-head"><h3>最近告警</h3><span class="sub">实时</span></div>
+            <div class="card-body alert-timeline" id="alertTimeline"></div>
+            <div class="card-body" style="padding-top:0">
+              <div class="ai-spotlight" style="padding:13px 14px">
+                <div class="tag">✦ AI 诊断</div>
+                <p style="margin:5px 0 9px">对告警拿不准原因？让 AI 结合命中的日志逐条分析，给出可执行建议。</p>
+                <button class="btn sm" data-ai-open="all">问 AI 分析最近告警</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= Reports ================= -->
+      <section class="view" data-view="reports">
+        <div class="section-head">
+          <div><h2>快捷生成</h2><p>日报汇总昨天、周报汇总近 7 天；设备报告按设备逐台分析，结论先行</p></div>
+          <div class="right"><button class="btn ghost sm" id="genReportBtn" type="button">＋ 生成报告</button></div>
+        </div>
+        <div class="reports-hero">
+          <div class="ai-spotlight">
+            <div class="tag">✦ 日志中心 AI</div>
+            <h4>让 AI 帮你读懂设备的每一条报错</h4>
+            <p>不只是报告。打开「问 AI」，勾选对应日志加入对话，多轮追问设备反复报错的原因、影响范围与处理命令。</p>
+            <button class="ai-btn" data-ai-open="all" style="box-shadow:none">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3a7 7 0 0 0-4.2 12.6c.5.4.7 1 .7 1.6v.3h7v-.3c0-.6.2-1.2.7-1.6A7 7 0 0 0 12 3Z" stroke-linejoin="round"/><path d="M9.7 10.2c.2-1 1.1-1.7 2.1-1.7 1.3 0 2.2.8 2.2 1.9 0 1-.6 1.5-1.3 2-.5.3-.7.6-.7 1.2" stroke-linecap="round"/></svg>
+              立即问 AI
+            </button>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>AI 用量</h3><span class="sub">DeepSeek 峰谷计价 · 估算</span></div>
+            <div class="card-body">
+              <div class="usage-grid">
+                <div class="usage-cell"><span>调用次数</span><b>38</b><small>成功 36 · 失败 2</small></div>
+                <div class="usage-cell"><span>预计花费</span><b>¥0.46</b><small>缓存命中 12.4k</small></div>
+                <div class="usage-cell"><span>输入 token</span><b>86.2k</b><small>近期 7 天</small></div>
+                <div class="usage-cell"><span>输出 token</span><b>9.8k</b><small>deepseek-flash</small></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="report-list" id="reportList"></div>
+      </section>
+
+      <!-- ================= Settings ================= -->
+      <section class="view" data-view="settings" id="view-settings">
+        <div class="settings-grid">
+
+          <!-- 采集通道 -->
+          <div class="card card-wide">
+            <div class="card-head"><h3>采集通道</h3><span class="sub" id="ingStatus" style="margin-left:auto"></span></div>
+            <div class="card-body">
+              <div class="form-rows">
+                <div class="row2">
+                  <label class="fld"><span>Syslog 端口</span><input type="number" id="cfPort" min="1" max="65535"></label>
+                  <label class="fld"><span>附加端口（逗号分隔）</span><input type="text" id="cfExtra" placeholder="5514,1514"></label>
+                </div>
+                <div class="plain-row">
+                  <label class="check"><input type="checkbox" class="ui-sw" id="cfUDP">接收 UDP syslog</label>
+                  <label class="check"><input type="checkbox" class="ui-sw" id="cfTCP">接收 TCP syslog</label>
+                  <label class="check"><input type="checkbox" class="ui-sw" id="cfHTTP">允许 HTTP 写入</label>
+                  <label class="check"><input type="checkbox" class="ui-sw" id="cfAnon">允许匿名写入</label>
+                </div>
+                <div class="risk-box">
+                  <label class="check"><input type="checkbox" class="ui-sw" id="cfIPv6">允许 IPv6 监听（默认关闭；开启后 Web 8622/TCP 与 syslog TCP/UDP 会同时监听 IPv6）</label>
+                  <p class="risk-tip"><b>安全风险</b>：开启后应用会在 IPv6 通配地址 [::] 上监听 8622/TCP（网页与接口）、5514/TCP 与 5514/UDP（以及你配置的附加 syslog 端口）。若这台 NAS 已获取公网 IPv6，这些端口会直接暴露到公网，可能被扫描、暴力尝试登录，或被伪造 syslog 日志写入。只有确实需要 IPv6 客户端访问/采集、并且已用防火墙限制来源时才开启；不需要请保持关闭（默认只监听 IPv4 0.0.0.0，IPv6 完全不监听）。</p>
+                </div>
+                <label class="fld"><span>写入 Token（HTTP 通道校验，只显示掩码）</span>
+                  <div style="display:flex;gap:8px">
+                    <input type="text" id="cfToken" style="flex:1;font-family:var(--mono)" readonly>
+                    <button class="btn ghost sm" id="cfTokenNew" type="button">重置</button>
+                  </div>
+                </label>
+                <label class="fld"><span>日志文件监视路径（每行一个，支持通配符）</span>
+                  <textarea id="cfTail" rows="3" placeholder="/vol1/1000/logs/*.log"></textarea>
+                  <span class="hint-tip" id="cfAuthPaths" style="font-size:11px"></span>
+                </label>
+                <div class="plain-row">
+                  <label class="check"><input type="checkbox" class="ui-sw" id="cfTailFmt">文件内容按 syslog 格式解析</label>
+                  <label class="check"><input type="checkbox" class="ui-sw" id="cfDNS">反查设备主机名（DNS）</label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 存储与保留 -->
+          <div class="card">
+            <div class="card-head"><h3>存储与保留</h3><span class="sub" id="stDbInfo" style="margin-left:auto"></span></div>
+            <div class="card-body">
+              <div class="form-rows">
+                <div class="row2">
+                  <label class="fld"><span>保留天数</span><input type="number" id="cfRet" min="1" max="3650"></label>
+                  <label class="fld"><span>容量上限（MB）</span><input type="number" id="cfMax" min="64" max="1048576"></label>
+                </div>
+                <p class="hint-tip">两个上限同时生效：超过任一条件就先删最旧的日志。<br>SQLite 单文件 + FTS5 全文索引，删除后自动增量回收空间。</p>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button class="btn ghost sm" id="mntPrune" type="button">立即执行保留策略</button>
+                  <button class="btn ghost sm" id="mntVacuum" type="button">压缩数据库</button>
+                  <button class="btn danger sm" id="mntClear" type="button">清空全部日志</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 飞牛系统日志 -->
+          <div class="card">
+            <div class="card-head"><h3>飞牛系统日志</h3><span class="sub" id="fnSysHint" style="margin-left:auto">默认关闭 · 只读本机库</span></div>
+            <div class="card-body">
+              <div class="form-rows">
+                <label class="check" style="align-items:flex-start"><input type="checkbox" class="ui-sw" id="cfFnSys" style="margin-top:3px">启用系统日志同步（每 20 秒增量读取一次，只读不改系统文件）</label>
+                <label class="fld"><span>系统日志库路径（留空用默认）</span><input type="text" id="cfFnSysPath" placeholder="/usr/trim/var/eventlogger_service/logger_data.db3" autocomplete="off"></label>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <button class="btn ghost sm" id="fnSysSyncBtn" type="button">立即同步</button>
+                  <span class="hint-tip" id="fnSysMsg"></span>
+                </div>
+                <p class="hint-tip" id="fnSysStatus">同步系统事件（SSH/网关登录、应用安装启停崩溃、UPS/温度告警、文件操作等），设备来源显示为 <code>fnOS</code>；级别：信息/警告/错误。含登录审计信息，默认关闭，仅在可信环境按需开启。</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- 归档 -->
+          <div class="card card-wide">
+            <div class="card-head"><h3>归档</h3><span class="sub" id="archHint" style="margin-left:auto"></span></div>
+            <div class="card-body">
+              <div class="form-rows">
+                <label class="check"><input type="checkbox" class="ui-sw" id="cfArchEnable">启用自动归档（两个条件任一满足即触发）</label>
+                <div class="row2">
+                  <label class="fld"><span>条件一：主库大于（MB）</span><input type="number" id="cfArchMB" min="0" placeholder="0 表示不启用"></label>
+                  <label class="fld"><span>条件二：日志早于（天）</span><input type="number" id="cfArchDays" min="0" placeholder="0 表示不启用"></label>
+                </div>
+                <label class="fld"><span>归档保存位置（留空用应用数据目录）</span><input type="text" id="cfArchDir" placeholder="/vol1/1000/logs-archive"></label>
+                <p class="hint-tip">归档把冷数据搬出主库：<b>按时间</b>触发生成 .log 文本（可直接 grep/导入），<b>按容量</b>触发打包成 .tar.gz 省空间。<br>「查看」可直接在归档里检索；归档完成后主库会自动压缩回收空间。<br>手动「立即归档」不看阈值：主库超过 100 MB 就打包成 .tar.gz 压到 90 MB 左右。放到共享目录需先在「应用设置 → 授权目录」授权。</p>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button class="btn ghost sm" id="archRun" type="button">立即归档</button>
+                  <button class="btn ghost sm" id="archReload" type="button">刷新列表</button>
+                </div>
+                <div id="archList" class="list"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- AI 分析 与 报告 -->
+          <div class="card card-wide">
+            <div class="card-head"><h3>AI 分析与报告</h3>
+              <span style="margin-left:auto;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+                <label class="check" style="white-space:nowrap"><input type="checkbox" class="ui-sw" id="cfAIEnable">启用 AI 分析（总开关）</label>
+                <span class="hint" id="aiStatusHint" style="font-size:10.5px;color:var(--dim-2)">未配置</span>
+              </span>
+            </div>
+            <div class="card-body">
+              <div class="form-rows">
+                <div class="row2">
+                  <label class="fld"><span>服务商（内置常见厂商，选中自动填右侧接口地址）</span>
+                    <select id="cfAIProvider" autocomplete="off"></select>
+                  </label>
+                  <label class="fld"><span>模型接口地址（OpenAI 兼容；预设服务商自动填入且不可改，自定义可手填）</span>
+                    <input type="text" id="cfAIBase" placeholder="如 https://api.deepseek.com 或 http://127.0.0.1:11434" autocomplete="off">
+                  </label>
+                </div>
+                <div class="row2">
+                  <label class="fld"><span>API Key（本地模型通常不用填；留空=不修改）</span>
+                    <div style="display:flex;gap:8px">
+                      <input type="password" id="cfAIKey" style="flex:1" placeholder="sk-..." autocomplete="off">
+                      <button class="btn ghost sm" id="cfAIKeyClear" type="button">清除</button>
+                    </div>
+                  </label>
+                  <label class="fld"><span>模型（从接口获取后选择）</span>
+                    <div style="display:flex;gap:8px">
+                      <select id="cfAIModelPick" style="flex:1;min-width:0" disabled><option value="">— 填好接口地址后点「获取模型」—</option></select>
+                      <button class="btn ghost sm" id="aiModelsBtn" type="button">获取模型</button>
+                    </div>
+                  </label>
+                </div>
+                <div class="row2">
+                  <label class="fld"><span>模型名（生效值；上面选中会自动填，也可手填）</span>
+                    <input type="text" id="cfAIModel" placeholder="如 qwen2.5:7b / deepseek-chat / gpt-4o-mini" autocomplete="off">
+                  </label>
+                  <label class="fld"><span>单次分析超时（秒）</span><input type="number" id="cfAITimeout" min="10" max="600" placeholder="90"></label>
+                </div>
+                <span class="hint-tip" id="aiModelsMsg"></span>
+                <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+                  <button class="btn ghost sm" id="aiTestBtn" type="button">测试连接</button>
+                  <span class="hint-tip" id="aiTestMsg"></span>
+                </div>
+                <label class="check"><input type="checkbox" class="ui-sw" id="cfAIAutoAlert">新告警触发后自动让 AI 分析并给出建议（追加到告警记录）</label>
+                <p class="hint-tip">内置服务商：DeepSeek、阿里云百炼 / 通义千问、火山方舟（豆包）、智谱 GLM、月之暗面 Kimi、MiniMax、百度千帆、腾讯云 TokenHub、硅基流动、阶跃星辰、百川智能、讯飞星火、小米 MiMo、OpenRouter、OpenAI，以及本地 Ollama / LM Studio / vLLM；选「自定义（在右侧填接口地址）」时清空并可手填任意 OpenAI 兼容地址（如百炼用工作空间专属域名）。<br>填好凭证后点「获取模型」从接口 /models 拉列表选择，拉不到也可手填。<br>不填接口地址与模型就不会联网；使用云端模型时，日志摘要与样本会发送给该服务，敏感环境请用本地模型。费用估算仅对 DeepSeek 内置官方价格，其它厂商只统计用量。</p>
+                <hr class="set-sep">
+                <div class="plain-row">
+                  <label class="check"><input type="checkbox" class="ui-sw" id="cfRepEnable">自动生成报告</label>
+                  <label class="check"><input type="checkbox" class="ui-sw" id="cfRepAI">报告里附带 AI 分析</label>
+                </div>
+                <div class="row2">
+                  <label class="fld"><span>每天生成时间（点，0-23；汇总前一天）</span><input type="number" id="cfRepHour" min="0" max="23" placeholder="8"></label>
+                  <div class="fld"><span>仅分析哪些设备的日志（日报 / 周报生效，可多选）</span>
+                    <span class="combo" id="repScopeCombo" data-placeholder="全部设备（不限制）" data-multi="1">
+                      <input type="text" class="combo-input" id="cfRepDevice" readonly autocomplete="off" placeholder="全部设备（不限制）" aria-haspopup="listbox" title="点击展开设备列表，可多选，只能选择已有设备">
+                      <button type="button" class="combo-btn" aria-label="展开设备列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                      <div class="combo-list" role="listbox"></div>
+                    </span>
+                  </div>
+                </div>
+                <p class="hint-tip">周报每周一同一时间生成，汇总近 7 天；也可在「报告」页随时手动生成。选定设备后，日报 / 周报只统计并分析这些设备的日志（可多选；AI 仍按设备逐台分析）；选「全部设备」则分析所有设备。告警分析不受此限制。</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- 访问与通知 -->
+          <div class="card card-wide">
+            <div class="card-head"><h3>访问与通知</h3><span class="sub" style="margin-left:auto">直连 8622 端口 · 推送与 SMTP</span></div>
+            <div class="card-body">
+              <div class="form-rows">
+                <div class="access-box">
+                  <label class="check"><input type="checkbox" class="ui-sw" id="cfWebDirect">允许直连网址访问（http://NAS:8622，默认开启）</label>
+                  <p class="hint-tip">关闭后会停止监听直连 Web 端口并拒绝直连请求，只能通过飞牛桌面应用图标（统一网关）访问；直连导出与 HTTP 写入也会一并停用。保存设置后立即生效，重新开启后可继续用直连地址访问。</p>
+                </div>
+                <div class="row2">
+                  <label class="fld"><span>直连用户名（直连 8622 端口 HTTP Basic 登录用）</span>
+                    <input type="text" id="cfUser" placeholder="admin" autocomplete="off" spellcheck="false">
+                  </label>
+                  <label class="fld"><span>直连访问密码（留空表示不修改）</span>
+                    <div style="display:flex;gap:8px">
+                      <input type="password" id="cfPass" style="flex:1" placeholder="直连登录密码；留空=不改" autocomplete="new-password">
+                      <button class="btn ghost sm" id="cfPassClear" type="button">随机重置</button>
+                    </div>
+                  </label>
+                </div>
+                <p class="hint-tip" id="cfPassHint">直连端口（如 http://NAS:8622/app/fnlogs/）的管理、日志查询/导出接口必须用上面的用户名与密码登录（HTTP Basic）；通过飞牛桌面统一网关访问不需要。首次升级会自动生成随机密码，建议在此设置成自己的密码后再使用直连地址。</p>
+                <label class="fld"><span>全局推送最小间隔（秒，1-600，默认 5）</span>
+                  <input type="number" id="cfPushInterval" min="1" max="600" placeholder="5" style="max-width:240px">
+                  <span class="hint-tip">所有告警规则与推送通道共用这一频率上限，避免触发 PushPlus / 企业微信等平台的限流；调大后多条告警会依次排队发送。</span>
+                </label>
+                <hr class="set-sep">
+                <div class="row2">
+                  <label class="fld"><span>SMTP 服务器</span><input type="text" id="cfSMTPHost" placeholder="smtp.example.com"></label>
+                  <label class="fld"><span>端口</span><input type="number" id="cfSMTPPort" placeholder="465"></label>
+                </div>
+                <div class="row2">
+                  <label class="fld"><span>SMTP 账号</span><input type="text" id="cfSMTPUser" autocomplete="off"></label>
+                  <label class="fld"><span>SMTP 密码</span><input type="password" id="cfSMTPPass" autocomplete="off" placeholder="留空表示不修改"></label>
+                </div>
+                <label class="fld"><span>发件人（留空用账号）</span><input type="text" id="cfSMTPFrom" placeholder="fnlogs@example.com"></label>
+              </div>
+            </div>
+          </div>
+
+          <!-- 设备接入 -->
+          <div class="card card-wide">
+            <div class="card-head"><h3>设备接入</h3><span class="sub" style="margin-left:auto">复制即用</span></div>
+            <div class="card-body">
+              <div class="tabs" id="ingTabs">
+                <button data-tab="openwrt" class="on" type="button">OpenWrt</button>
+                <button data-tab="linux" type="button">Linux</button>
+                <button data-tab="curl" type="button">HTTP</button>
+                <button data-tab="docker" type="button">Docker</button>
+              </div>
+              <pre class="code" id="ingCode"></pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="save-bar">
+          <span class="hint-tip">修改后点击「保存设置」生效；直连开关、IPv6 监听、AI 总开关等保存后立即生效。</span>
+          <button class="btn ghost" id="cfReload" type="button">重新读取</button>
+          <button class="btn" id="cfSave" type="button">保存设置</button>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- ============ AI Dialog ============ -->
+<div class="mask" id="aiMask">
+  <div class="modal ai-modal" role="dialog" aria-modal="true" aria-label="问 AI · 日志排错助手">
+    <div class="ai-head">
+      <div class="ai-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3a7 7 0 0 0-4.2 12.6c.5.4.7 1 .7 1.6v.3h7v-.3c0-.6.2-1.2.7-1.6A7 7 0 0 0 12 3Z" stroke-linejoin="round"/><path d="M9.6 20h4.8M10.5 22h3" stroke-linecap="round"/><path d="M9.7 10.2c.2-1 1.1-1.7 2.1-1.7 1.3 0 2.2.8 2.2 1.9 0 1-.6 1.5-1.3 2-.5.3-.7.6-.7 1.2" stroke-linecap="round"/><circle cx="12" cy="15.7" r=".6" fill="currentColor" stroke="none"/></svg></div>
+      <div>
+        <h3>问 AI · 日志排错助手</h3>
+        <div class="sub" id="aiSub">模型：deepseek-flash · 可勾选日志一起分析</div>
+      </div>
+      <div class="actions">
+        <button class="btn ghost sm" id="aiHistBtn" type="button" title="查看历史对话">历史对话</button>
+        <button class="btn ghost sm" id="aiNew" type="button">新对话</button>
+        <button class="modal-close" id="aiClose" type="button" aria-label="关闭">×</button>
+      </div>
+    </div>
+    <div class="ai-body">
+      <aside class="ai-side">
+        <div class="ai-side-head"><b>选择日志</b><span>勾选加入对话，最多 10 条</span></div>
+        <div class="ai-filters">
+          <select class="select" id="aiDev"></select>
+          <select class="select" id="aiSev">
+            <option value="">全部级别</option><option value="err">错误及以上</option><option value="warn">警告及以上</option><option value="info">信息</option>
+          </select>
+          <input class="input" id="aiQ" placeholder="筛选关键词…">
+        </div>
+        <div class="ai-log-list" id="aiLogList"></div>
+      </aside>
+      <section class="ai-chat">
+        <div class="ai-attached" id="aiAttached"></div>
+        <div class="ai-msgs" id="aiMsgs"></div>
+        <div class="ai-composer">
+          <textarea id="aiInput" rows="1" placeholder="描述设备报错现象，或直接提问…（Enter 发送，Shift+Enter 换行）"></textarea>
+          <button class="btn ai-send" id="aiSend" type="button">发送</button>
+        </div>
+      </section>
+    </div>
+    <div class="ai-hist-panel" id="aiHistPanel" role="listbox" aria-label="历史对话"></div>
+  </div>
+</div>
+
+<!-- ============ Report Dialog ============ -->
+<div class="mask" id="reportMask">
+  <div class="modal report-modal" id="reportModal"></div>
+</div>
+
+<div id="toasts"></div>
+
+<script>
+/* ============================================================
+   Demo data & helpers
+   ============================================================ */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+const fmtInt = n => Number(n || 0).toLocaleString('zh-CN');
+const pad = n => String(n).padStart(2, '0');
+const fmtTime = (d, withDate = true) => {
+  const x = d instanceof Date ? d : new Date(d);
+  const t = `${pad(x.getHours())}:${pad(x.getMinutes())}:${pad(x.getSeconds())}`;
+  return withDate ? `${pad(x.getMonth() + 1)}-${pad(x.getDate())} ${t}` : t;
+};
+const fmtRel = ts => {
+  const diff = Math.max(0, Date.now() - ts) / 1000;
+  if (diff < 10) return '刚刚';
+  if (diff < 60) return `${Math.floor(diff)} 秒前`;
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  return `${Math.floor(diff / 86400)} 天前`;
+};
+const SEV_LABEL = ['紧急', '警报', '严重', '错误', '警告', '通知', '信息', '调试'];
+const SEV_SHORT = ['emerg', 'alert', 'crit', 'err', 'warn', 'notice', 'info', 'debug'];
+const FAC = ['kern', 'user', 'mail', 'daemon', 'auth', 'syslog', 'lpr', 'news', 'uucp', 'cron', 'authpriv', 'ftp', 'ntp', 'audit', 'alert', 'clock', 'local0', 'local1', 'local2', 'local3', 'local4', 'local5', 'local6', 'local7'];
+const sevBadge = s => `<span class="sev s${s}">${esc(SEV_LABEL[s] || s)}</span>`;
+const now = Date.now();
+
+function toast(msg, bad = false) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (bad ? ' bad' : '');
+  el.innerHTML = `<span class="tick">${bad ? '!' : '✓'}</span><span>${esc(msg)}</span>`;
+  $('#toasts').appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transform = 'translateY(5px)'; el.style.transition = '.25s'; }, 2300);
+  setTimeout(() => el.remove(), 2650);
+}
+
+/* ---------- devices ---------- */
+const DEVICES = [
+  { id: 'router-core', name: '核心路由', host: 'router-core', ip: '192.168.1.1', type: 'router', status: 'online', n: 86420, rate: 11, last: now - 2000, color: 'var(--accent)', soft: 'var(--accent-soft)', glow: 'rgba(91,157,255,.17)', trend: [8,12,10,15,13,19,17,22] },
+  { id: 'ap-living', name: '客厅 AP', host: 'ap-living', ip: '192.168.1.21', type: 'wifi', status: 'online', n: 42180, rate: 5, last: now - 6500, color: 'var(--accent-2)', soft: 'var(--teal-soft)', glow: 'rgba(45,212,191,.16)', trend: [5,7,6,8,7,10,9,11] },
+  { id: 'sw-studio', name: '工作室交换机', host: 'sw-studio', ip: '192.168.1.2', type: 'switch', status: 'online', n: 31560, rate: 4, last: now - 12000, color: 'var(--accent-3)', soft: 'rgba(167,139,250,.13)', glow: 'rgba(167,139,250,.16)', trend: [4,4,5,4,6,5,7,6] },
+  { id: 'fnos', name: 'fnOS 主机', host: 'fnOS', ip: '192.168.1.10', type: 'nas', status: 'online', n: 18940, rate: 2, last: now - 15000, color: 'var(--good)', soft: 'rgba(52,211,153,.11)', glow: 'rgba(52,211,153,.14)', trend: [2,3,2,4,3,2,4,3] },
+  { id: 'nvr-01', name: '监控 NVR', host: 'nvr-01', ip: '192.168.1.31', type: 'nvr', status: 'warn', n: 12740, rate: 1, last: now - 30000, color: 'var(--warn)', soft: 'rgba(245,184,74,.12)', glow: 'rgba(245,184,74,.16)', trend: [3,2,4,2,5,7,4,8] },
+  { id: 'cam-garage', name: '车库摄像头', host: 'cam-garage', ip: '192.168.1.42', type: 'camera', status: 'offline', n: 6774, rate: 0, last: now - 6 * 3600 * 1000, color: 'var(--dim)', soft: 'rgba(126,143,168,.12)', glow: 'rgba(126,143,168,.12)', trend: [2,2,1,2,2,1,0,0] }
+];
+const DEV = Object.fromEntries(DEVICES.map(d => [d.id, d]));
+const ICONS = {
+  router: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="10" width="18" height="7" rx="2"/><path d="M7 10V7M17 10V7M7 17v3M17 17v3" stroke-linecap="round"/><circle cx="7.5" cy="13.5" r=".8" fill="currentColor"/><circle cx="11" cy="13.5" r=".8" fill="currentColor"/></svg>',
+  wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3.5 9a12 12 0 0 1 17 0M6.5 12.2a7.5 7.5 0 0 1 11 0M9.5 15.3a3.4 3.4 0 0 1 5 0" stroke-linecap="round"/><circle cx="12" cy="18.4" r="1.1" fill="currentColor"/></svg>',
+  switch: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="7" width="19" height="10" rx="2"/><path d="M7 10v4M11 10v4M15 10v4M19 10v4" stroke-linecap="round"/></svg>',
+  nas: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h4" stroke-linecap="round"/><circle cx="16.5" cy="15.5" r="1" fill="currentColor"/></svg>',
+  nvr: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="11" rx="2"/><path d="M8 20h8M12 15v5M7 9l2.2 2.4L11.5 8l2.3 3 2.2-2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8h11a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4z" stroke-linejoin="round"/><path d="m17 11 4-2v6l-4-2M7 16v3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="12" r="1.8"/></svg>'
+};
+function sparkPath(arr, w = 84, h = 30) {
+  const max = Math.max(...arr, 1), min = Math.min(...arr, 0);
+  return arr.map((v, i) => {
+    const x = 2 + (i / (arr.length - 1)) * (w - 4);
+    const y = h - 4 - ((v - min) / (max - min || 1)) * (h - 9);
+    return `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`;
+  }).join(' ');
+}
+
+/* ---------- mock logs ---------- */
+const baseLogs = [
+  { id: 1, ts: now - 18 * 1000, dev: 'router-core', app: 'dnsmasq-dhcp', sev: 3, facility: 0, proto: 'udp', msg: 'DHCPACK(br-lan) 192.168.1.66 3c:cd:5d:11:22:33 iPhone', indent: 'DHCPACK(br-lan) 192.168.1.66 3c:cd:5d:11:22:33 iPhone' },
+  { id: 2, ts: now - 65 * 1000, dev: 'router-core', app: 'wappd', sev: 4, facility: 0, proto: 'udp', msg: 'STA 7a:24:46:1b:a8:0e 信号强度持续低于 -78dBm，已触发漫游探测', indent: '{"event":"sta_rssi_low","sta":"7a:24:46:1b:a8:0e","rssi":-81,"band":"5G"}' },
+  { id: 3, ts: now - 130 * 1000, dev: 'nvr-01', app: 'nvr', sev: 3, facility: 1, proto: 'tcp', msg: '磁盘写入超时：/dev/sdb 平均响应时间 3820ms，录像分片保存失败', indent: 'disk_write_timeout dev=/dev/sdb avg_ms=3820 chunk=00_22_31_08.ts' },
+  { id: 4, ts: now - 210 * 1000, dev: 'fnos', app: 'sshd', sev: 3, facility: 4, proto: 'tcp', msg: 'error: PAM: Authentication failure for root from 203.0.113.24', indent: 'ssh2 auth failure user=root src=203.0.113.24 method=password' },
+  { id: 5, ts: now - 280 * 1000, dev: 'fnos', app: 'kernel', sev: 4, facility: 0, proto: 'local', msg: 'CPU 温度 82°C 超过阈值 80°C，触发降频保护', indent: 'cpu_thermal temp=82 threshold=80 action=throttle' },
+  { id: 6, ts: now - 360 * 1000, dev: 'nvr-01', app: 'nvr', sev: 4, facility: 1, proto: 'tcp', msg: '摄像头 cam-garage 心跳超时，已重连 3 次仍未恢复', indent: 'camera_heartbeat_timeout id=cam-garage retry=3' },
+  { id: 7, ts: now - 510 * 1000, dev: 'router-core', app: 'nginx', sev: 4, facility: 1, proto: 'tcp', msg: 'upstream timed out (110: Connection timed out) while reading response header from upstream', indent: 'upstream=127.0.0.1:8080 request=GET /api/status' },
+  { id: 8, ts: now - 640 * 1000, dev: 'router-core', app: 'kernel', sev: 6, facility: 0, proto: 'local', msg: 'br-lan: port 3(rai1) entered forwarding state', indent: 'br-lan port=3 state=forwarding' },
+  { id: 9, ts: now - 720 * 1000, dev: 'ap-living', app: 'hostapd', sev: 6, facility: 1, proto: 'udp', msg: 'AP-STA-CONNECTED 5e:91:bd:42:0a:17 on rai0', indent: 'sta=5e:91:bd:42:0a:17 iface=rai0' },
+  { id: 10, ts: now - 830 * 1000, dev: 'fnos', app: 'smartd', sev: 3, facility: 1, proto: 'local', msg: 'Device /dev/sda: 194 Temperature_Celsius failed (Current: 58)', indent: 'device=/dev/sda attr=194 current=58 threshold=55' },
+  { id: 11, ts: now - 950 * 1000, dev: 'sw-studio', app: 'kernel', sev: 4, facility: 0, proto: 'udp', msg: '端口 ge-0/0/7 频繁 Up/Down：检测到 14 次链路抖动', indent: 'port=ge-0/0/7 flap_count=14 window=60s' },
+  { id: 12, ts: now - 1100 * 1000, dev: 'router-core', app: 'dnsmasq-dhcp', sev: 6, facility: 0, proto: 'udp', msg: 'DHCPDISCOVER(br-lan) 44:4a:37:d6:e4:be', indent: 'DHCPDISCOVER(br-lan) 44:4a:37:d6:e4:be' },
+  { id: 13, ts: now - 1300 * 1000, dev: 'nvr-01', app: 'nvr', sev: 3, facility: 1, proto: 'tcp', msg: '录像索引损坏：当前分片校验失败，已切换备用索引', indent: 'index_crc_mismatch idx=000231 alt=000232' },
+  { id: 14, ts: now - 1600 * 1000, dev: 'fnos', app: 'systemd', sev: 4, facility: 1, proto: 'local', msg: 'Failed to start trim-media.service: unit entered failed state', indent: 'unit=trim-media.service result=failed' },
+  { id: 15, ts: now - 1950 * 1000, dev: 'ap-living', app: 'hostapd', sev: 4, facility: 1, proto: 'udp', msg: 'AP-STA-DISCONNECTED 5e:91:bd:42:0a:17 reason=3 (deauth)', indent: 'sta=5e:91:bd:42:0a:17 reason=3' },
+  { id: 16, ts: now - 2300 * 1000, dev: 'cam-garage', app: 'camera', sev: 6, facility: 1, proto: 'tcp', msg: '视频流已建立：1080p / H.265 / 2.1Mbps', indent: 'stream=ok res=1080p codec=h265 bitrate=2.1M' }
+];
+baseLogs.forEach(l => {
+  l.host = DEV[l.dev].host;
+  l.ip = DEV[l.dev].ip;
+  l.raw = `<134>${new Date(l.ts).toISOString()} ${l.host} ${l.app}: ${l.msg}`;
+});
+const livePool = [
+  ['router-core', 'dnsmasq-dhcp', 6, 'DHCPREQUEST(br-lan) 192.168.1.66 3c:cd:5d:11:22:33'],
+  ['router-core', 'wappd', 4, 'STA 5e:91:bd:42:0a:17 信号强度 -76dBm，低于漫游阈值'],
+  ['ap-living', 'hostapd', 6, 'AP-STA-CONNECTED 8a:3f:22:90:1e:4b on rai0'],
+  ['nvr-01', 'nvr', 3, '磁盘写入超时：/dev/sdb 平均响应时间 4120ms，录像分片保存失败'],
+  ['fnos', 'kernel', 6, 'br-lan: port 2(eth0) entered forwarding state'],
+  ['router-core', 'kernel', 4, '端口 ge-0/0/7 链路抖动：60 秒内 Up/Down 15 次'],
+  ['fnos', 'systemd', 5, 'trim-media.service: Scheduled restart job'],
+  ['sw-studio', 'kernel', 6, 'Port 3 link up at 1000Mbps, full duplex'],
+  ['fnos', 'smartd', 3, 'Device /dev/sda: 194 Temperature_Celsius failed (Current: 59)'],
+  ['router-core', 'nginx', 4, 'upstream timed out (110: Connection timed out) while reading response header']
+];
+
+/* ============================================================
+   Theme & navigation
+   ============================================================ */
+let currentView = 'overview';
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  $('#themeLabel').textContent = t === 'dark' ? '深色' : '浅色';
+  $('#themeIcon').innerHTML = t === 'dark'
+    ? '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z" stroke-linejoin="round"/>'
+    : '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" stroke-linecap="round"/>';
+  try { localStorage.setItem('fnl-demo-theme', t); } catch (e) {}
+}
+$('#themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+try { const saved = localStorage.getItem('fnl-demo-theme'); if (saved) setTheme(saved); } catch (e) {}
+
+const TITLES = {
+  overview: ['概览', '一眼看清谁在发日志、发了多少'],
+  live: ['实时日志', '新日志通过事件流实时推送'],
+  search: ['搜索', '全文索引 + 结构化筛选'],
+  devices: ['设备', '自动发现的上报来源'],
+  rules: ['告警与规则', '命中关键词即推送 · 合并窗口 · 冷却'],
+  reports: ['AI 报告', '按设备逐台分析，结论先行的结构化报告'],
+  settings: ['设置', '访问方式、直连网址开关与 AI 模型']
+};
+function go(view) {
+  if (!TITLES[view]) view = 'overview';
+  currentView = view;
+  $$('.view').forEach(v => v.classList.toggle('active', v.dataset.view === view));
+  $$('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  const [t, sub] = TITLES[view];
+  $('#pageTitle').textContent = t;
+  $('#pageSub').textContent = sub;
+  $('#pageTitle').classList.remove('title-swap'); void $('#pageTitle').offsetWidth; $('#pageTitle').classList.add('title-swap');
+  $('#viewWrap').scrollTop = 0;
+  closeSide();
+  if (view === 'overview') { renderOverview(); }
+  if (view === 'live') { renderLive(); setLiveTimer(); }
+  else stopLiveTimer();
+  if (view === 'search') { runSearch(); }
+  if (view === 'devices') { renderDevices(); }
+  if (view === 'rules') { renderRules(); }
+  if (view === 'reports') { renderReports(); }
+  history.replaceState(null, '', '#' + view);
+}
+$$('.nav-btn').forEach(b => b.onclick = () => go(b.dataset.view));
+function applySideCollapsed(v) {
+  const app = document.querySelector('.app');
+  if (!app) return;
+  app.classList.toggle('collapsed', !!v);
+  const btn = $('#sideCollapseBtn');
+  if (btn) btn.title = v ? '展开菜单栏' : '折叠菜单栏';
+  try { localStorage.setItem('fnl-demo-side-collapsed', v ? '1' : '0'); } catch (e) { /* ignore */ }
+}
+$('#sideCollapseBtn').onclick = () => applySideCollapsed(!document.querySelector('.app').classList.contains('collapsed'));
+try { applySideCollapsed(localStorage.getItem('fnl-demo-side-collapsed') === '1'); } catch (e) { /* ignore */ }
+function openSide() { $('#side').classList.add('open'); $('#sideMask').classList.add('show'); }
+function closeSide() { $('#side').classList.remove('open'); $('#sideMask').classList.remove('show'); }
+$('#menuBtn').onclick = openSide;
+$('#sideMask').onclick = closeSide;
+$('#refreshBtn').onclick = () => { go(currentView); toast('已刷新当前视图'); };
+$('#quickSearch').onclick = () => { go('search'); setTimeout(() => $('#searchQ').focus(), 220); };
+document.addEventListener('keydown', ev => {
+  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') { ev.preventDefault(); go('search'); setTimeout(() => $('#searchQ').focus(), 180); }
+  if (ev.key === 'Escape') { closeAI(); closeReport(); closeSide(); }
+});
+
+/* ============================================================
+   Overview
+   ============================================================ */
+const TREND_DATA = {
+  '24h': {
+    total: 248614, delta: '12.4%', sub: '按小时聚合 · 24 小时',
+    labels: ['00', '03', '06', '09', '12', '15', '18', '21', '24'],
+    main: [6.2, 5.1, 4.4, 8.8, 13.6, 15.2, 12.1, 10.4, 7.2],
+    err: [0.9, 0.7, 0.5, 1.6, 2.8, 3.1, 2.2, 1.8, 1.1]
+  },
+  '7d': {
+    total: 1712450, delta: '8.1%', sub: '按天聚合 · 近 7 天',
+    labels: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'],
+    main: [212, 238, 224, 268, 251, 189, 178],
+    err: [32, 39, 30, 44, 41, 25, 22]
+  },
+  '30d': {
+    total: 7218360, delta: '15.2%', sub: '按天聚合 · 近 30 天',
+    labels: ['11-28', '12-03', '12-08', '12-13', '12-18', '12-23', '12-27'],
+    main: [228, 242, 236, 251, 267, 259, 278],
+    err: [36, 41, 33, 39, 47, 42, 45]
+  }
+};
+let trendRange = '24h';
+function renderOverview() {
+  const d = TREND_DATA[trendRange];
+  $('#statTotal').innerHTML = `${fmtInt(d.total)}<small>条</small>`;
+  $('#trendSub').textContent = d.sub;
+  renderTrend(d);
+  renderDonut();
+  renderDeviceRank();
+  renderAlertMini();
+}
+function smoothPath(vals, w, h, padX, padTop, padBottom, maxV) {
+  const pts = vals.map((v, i) => ({
+    x: padX + (i / (vals.length - 1)) * (w - padX * 2),
+    y: padTop + (1 - v / maxV) * (h - padTop - padBottom)
+  }));
+  let d = `M${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i - 1], c = pts[i], midX = (p.x + c.x) / 2;
+    d += ` C${midX.toFixed(1)} ${p.y.toFixed(1)}, ${midX.toFixed(1)} ${c.y.toFixed(1)}, ${c.x.toFixed(1)} ${c.y.toFixed(1)}`;
+  }
+  return { d, pts };
+}
+function renderTrend(d) {
+  const svg = $('#trendSvg');
+  const W = 720, H = 230, padL = 42, padR = 16, padT = 16, padB = 28;
+  const maxV = Math.max(...d.main) * 1.18;
+  const main = smoothPath(d.main, W, H, padL, padT, padB, maxV);
+  const err = smoothPath(d.err, W, H, padL, padT, padB, maxV);
+  let grid = '', axis = '';
+  const rows = 4;
+  for (let i = 0; i <= rows; i++) {
+    const y = padT + (i / rows) * (H - padT - padB);
+    grid += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}"/>`;
+    axis += `<text x="${padL - 8}" y="${y + 3}" text-anchor="end">${Math.round(maxV * (1 - i / rows))}</text>`;
+  }
+  d.labels.forEach((l, i) => {
+    const x = padL + (i / (d.labels.length - 1)) * (W - padL - padR);
+    axis += `<text x="${x}" y="${H - 8}" text-anchor="${i === 0 ? 'start' : i === d.labels.length - 1 ? 'end' : 'middle'}">${esc(l)}</text>`;
+  });
+  const areaMain = `${main.d} L${(W - padR).toFixed(1)} ${H - padB} L${padL} ${H - padB} Z`;
+  const areaErr = `${err.d} L${(W - padR).toFixed(1)} ${H - padB} L${padL} ${H - padB} Z`;
+  const dots = main.pts.map(p => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2"><title>${fmtInt(1)}</title></circle>`).join('');
+  svg.innerHTML = `
+    <defs>
+      <linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="rgba(91,157,255,.32)"/><stop offset="1" stop-color="rgba(91,157,255,0)"/>
+      </linearGradient>
+      <linearGradient id="errFill" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="rgba(45,212,191,.20)"/><stop offset="1" stop-color="rgba(45,212,191,0)"/>
+      </linearGradient>
+      <linearGradient id="trendStroke" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" stop-color="#5b9dff"/><stop offset="1" stop-color="#2dd4bf"/>
+      </linearGradient>
+    </defs>
+    <g class="trend-grid">${grid}</g>
+    <g class="trend-axis">${axis}</g>
+    <path class="trend-area" d="${areaMain}" fill="url(#trendFill)"/>
+    <path class="trend-area" d="${areaErr}" fill="url(#errFill)"/>
+    <path class="trend-line" d="${err.d}" stroke="#2dd4bf" stroke-width="1.8" stroke-dasharray="900" style="opacity:.85"/>
+    <path class="trend-line" d="${main.d}"/>
+    <g class="trend-dots">${dots}</g>`;
+}
+function renderDonut() {
+  const items = [
+    { s: 3, color: 'var(--danger)', label: '错误', n: 12930 },
+    { s: 4, color: 'var(--warn)', label: '警告', n: 24860 },
+    { s: 6, color: 'var(--info)', label: '信息', n: 186970 },
+    { s: 5, color: 'var(--accent-3)', label: '通知', n: 15800 },
+    { s: 7, color: 'var(--dim-2)', label: '调试', n: 8054 }
+  ];
+  const total = items.reduce((a, b) => a + b.n, 0);
+  const C = 2 * Math.PI * 58;
+  let off = 0;
+  const svg = $('#donutSvg');
+  svg.innerHTML = `<circle cx="74" cy="74" r="58" fill="none" stroke="var(--line)" stroke-width="15" opacity=".55"/>` + items.map(it => {
+    const frac = it.n / total;
+    const len = Math.max(0, frac * C - 4);
+    const seg = `<circle class="donut-seg" cx="74" cy="74" r="58" stroke="${it.color}" stroke-dasharray="${len.toFixed(1)} ${C.toFixed(1)}" stroke-dashoffset="${(-off).toFixed(1)}"/>`;
+    off += frac * C;
+    return seg;
+  }).join('');
+  $('#donutTotal').textContent = (total / 1000).toFixed(1) + 'K';
+  $('#sevLegend').innerHTML = items.map(it => `
+    <div class="legend-row"><i class="dot" style="background:${it.color}"></i>${it.label}
+      <b>${fmtInt(it.n)}</b><small>${(it.n / total * 100).toFixed(1)}%</small></div>`).join('');
+}
+function renderDeviceRank() {
+  const top = [...DEVICES].sort((a, b) => b.n - a.n).slice(0, 5);
+  const max = top[0].n;
+  $('#deviceRank').innerHTML = top.map((d, i) => `
+    <div class="rank-row">
+      <span class="rank-ico">${i + 1}</span>
+      <div class="rank-main">
+        <div class="rank-name"><span style="color:var(--txt);font-family:var(--sans);font-size:12px">${esc(d.name)}<span style="font-family:var(--mono);margin-left:6px;color:var(--dim-2);font-size:10px">${esc(d.ip)}</span></span><span>${(d.n / max * 100).toFixed(0)}%</span></div>
+        <div class="rank-bar"><i style="width:${Math.max(6, d.n / max * 100).toFixed(1)}%"></i></div>
+      </div>
+      <span class="rank-val">${fmtInt(d.n)}</span>
+    </div>`).join('');
+}
+function renderAlertMini() {
+  const list = [
+    ['err', '监控 NVR · 磁盘写入超时', '25 秒前', '磁盘 /dev/sdb 响应 3820ms，录像分片保存失败'],
+    ['err', 'fnOS · root 登录失败', '3 分钟前', 'PAM: Authentication failure from 203.0.113.24'],
+    ['warn', '核心路由 · 链路抖动', '6 分钟前', 'ge-0/0/7 60 秒内 Up/Down 14 次'],
+    ['warn', 'fnOS · CPU 温度过高', '7 分钟前', 'CPU 82°C 超过阈值 80°C，触发降频']
+  ];
+  $('#alertMini').innerHTML = list.map(([tone, title, t, desc]) => `
+    <div class="alert-mini-row"><i class="dot ${tone}"></i>
+      <div><b>${esc(title)}</b><p>${esc(desc)}</p></div>
+      <span class="t">${esc(t)}</span>
+    </div>`).join('');
+}
+$$('#rangeSeg button').forEach(b => b.onclick = () => {
+  trendRange = b.dataset.range;
+  $$('#rangeSeg button').forEach(x => x.classList.toggle('on', x === b));
+  renderOverview();
+});
+
+/* ============================================================
+   Live logs
+   ============================================================ */
+let liveLogs = [], liveTimer = null, livePaused = false, liveSeq = 0;
+function makeLiveLog() {
+  const p = livePool[liveSeq++ % livePool.length];
+  const dev = DEV[p[0]];
+  return { id: Date.now() + liveSeq, ts: Date.now(), dev: p[0], host: dev.host, ip: dev.ip, app: p[1], sev: p[2], msg: p[3] };
+}
+function liveFilter() {
+  const dev = $('#liveDev').value, sev = $('#liveSev').value, q = $('#liveQ').value.trim().toLowerCase();
+  return l => {
+    if (dev && l.dev !== dev) return false;
+    if (sev === 'err' && l.sev > 3) return false;
+    if (sev === 'warn' && l.sev > 4) return false;
+    if (sev === 'info' && l.sev > 6) return false;
+    if (q && !l.msg.toLowerCase().includes(q) && !l.app.toLowerCase().includes(q)) return false;
+    return true;
+  };
+}
+function liveRowHtml(l) {
+  return `<div class="live-row s${l.sev}" data-id="${l.id}">
+    <span class="t">${fmtTime(l.ts, false)}</span>
+    <span class="host">${esc(l.host)}</span>
+    <span class="sev s${l.sev}">${SEV_SHORT[l.sev]}</span>
+    <span class="tag">${esc(l.app)}</span>
+    <span class="msg">${esc(l.msg)}</span>
+  </div>`;
+}
+function renderLive() {
+  const f = liveFilter();
+  const rows = liveLogs.filter(f);
+  $('#liveFeed').innerHTML = rows.length ? rows.map(liveRowHtml).join('') : '<div class="empty-state"><b>暂无日志</b>调整筛选条件或等待新日志推送</div>';
+  $('#liveCount').textContent = `已接收 ${liveLogs.length} 条`;
+}
+function pushLive() {
+  if (livePaused) return;
+  const l = makeLiveLog();
+  liveLogs.unshift(l);
+  if (liveLogs.length > 60) liveLogs.pop();
+  if (!liveFilter()(l)) return;
+  const feed = $('#liveFeed');
+  if (feed.querySelector('.empty-state')) { renderLive(); return; }
+  const tmp = document.createElement('div');
+  tmp.innerHTML = liveRowHtml(l);
+  feed.prepend(tmp.firstElementChild);
+  while (feed.children.length > 60) feed.lastElementChild.remove();
+  $('#liveCount').textContent = `已接收 ${liveLogs.length} 条`;
+}
+function setLiveTimer() {
+  if (liveTimer) return;
+  liveLogs = baseLogs.slice(0, 14).map(l => ({ ...l }));
+  renderLive();
+  liveTimer = setInterval(pushLive, 1350);
+}
+function stopLiveTimer() { clearInterval(liveTimer); liveTimer = null; }
+$('#livePause').onclick = () => {
+  livePaused = !livePaused;
+  $('#livePause').textContent = livePaused ? '继续' : '暂停';
+  $('#livePause').classList.toggle('soft', livePaused);
+  $('#liveRate').textContent = livePaused ? '已暂停 · SSE 会继续缓存' : '≈ 24 条/秒 · SSE';
+  toast(livePaused ? '已暂停实时滚动' : '已继续接收实时日志');
+};
+$('#liveClear').onclick = () => { liveLogs = []; renderLive(); toast('已清空当前视图的日志（仅演示）'); };
+['#liveDev', '#liveSev'].forEach(sel => { $(sel).onchange = renderLive; });
+$('#liveQ').addEventListener('keydown', ev => { if (ev.key === 'Enter') renderLive(); });
+
+/* ============================================================
+   Search
+   ============================================================ */
+function fillDeviceSelects() {
+  const opts = DEVICES.map(d => `<option value="${d.id}">${esc(d.name)} · ${esc(d.ip)}</option>`).join('');
+  $('#liveDev').innerHTML = '<option value="">全部设备</option>' + opts;
+  $('#searchDev').innerHTML = '<option value="">全部设备</option>' + opts;
+  $('#aiDev').innerHTML = '<option value="">全部设备</option>' + opts;
+}
+let openedLogId = null;
+function filteredLogs() {
+  const dev = $('#searchDev').value, sev = $('#searchSev').value, q = $('#searchQ').value.trim().toLowerCase();
+  return baseLogs.concat(liveLogs.slice(0, 10)).filter((l, i, arr) => arr.findIndex(x => x.id === l.id) === i).filter(l => {
+    if (dev && l.dev !== dev) return false;
+    if (sev === 'err' && l.sev > 3) return false;
+    if (sev === 'warn' && l.sev > 4) return false;
+    if (sev === 'info' && l.sev !== 6) return false;
+    if (q && !l.msg.toLowerCase().includes(q) && !l.app.toLowerCase().includes(q) && !(DEV[l.dev]?.name || '').toLowerCase().includes(q)) return false;
+    return true;
+  }).sort((a, b) => b.ts - a.ts);
+}
+function hi(msg, q) {
+  let out = esc(msg);
+  if (!q) return out;
+  q.split(/\s+/).filter(Boolean).slice(0, 4).forEach(t => {
+    try { out = out.replace(new RegExp('(' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi'), '<mark>$1</mark>'); } catch (e) {}
+  });
+  return out;
+}
+function runSearch() {
+  const rows = filteredLogs();
+  const q = $('#searchQ').value.trim();
+  $('#searchCount').textContent = `共 ${fmtInt(rows.length)} 条结果${q ? ' · 关键词「' + q + '」' : ''}`;
+  const box = $('#searchList');
+  if (!rows.length) {
+    box.innerHTML = '<div class="empty-state"><b>没有匹配的日志</b>换个关键词、设备或放宽级别试试</div>';
+    return;
+  }
+  box.innerHTML = rows.map(l => {
+    const d = DEV[l.dev];
+    return `<div class="log-row${openedLogId === l.id ? ' open' : ''}" data-log="${l.id}">
+      <div class="time">${fmtTime(l.ts)}</div>
+      <div class="dev"><i class="dot ${d.status === 'warn' ? 'warn' : d.status === 'offline' ? 'off' : 'ok'}"></i><span>${esc(d.name)}</span></div>
+      <div>${sevBadge(l.sev)}</div>
+      <div class="msg">${hi(l.msg, q)}</div>
+      <div class="chev">›</div>
+      <div class="log-detail">
+        <div class="log-detail-grid">
+          <div class="log-kv">设备<b>${esc(d.name)}（${esc(l.host)}）</b></div>
+          <div class="log-kv">来源 IP<b>${esc(l.ip)}</b></div>
+          <div class="log-kv">程序<b>${esc(l.app)}</b></div>
+          <div class="log-kv">通道 / 级别<b>${esc(l.proto)} / ${SEV_LABEL[l.sev]}</b></div>
+        </div>
+        <pre class="log-raw">${esc(l.raw)}</pre>
+        <div class="log-detail-actions">
+          <button class="btn ghost sm" data-act="copy-log">复制原文</button>
+          <button class="btn sm" data-act="ask-log">✦ 问 AI 这条日志</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  box.querySelectorAll('.log-row').forEach(row => {
+    row.addEventListener('click', ev => {
+      if (ev.target.closest('.log-detail')) return;
+      const id = Number(row.dataset.log);
+      const willOpen = openedLogId !== id;
+      openedLogId = willOpen ? id : null;
+      row.classList.toggle('open', willOpen);
+      if (willOpen) {
+        const log = baseLogs.concat(liveLogs.slice(0, 10)).find(x => x.id === id);
+        const act = row.querySelector('[data-act="ask-log"]');
+        if (act) {
+          act.onclick = e2 => { e2.stopPropagation(); openAI({ logs: [log], question: '请分析这条日志报错的原因，并给出排查与处理建议。' }); };
+          const cp = row.querySelector('[data-act="copy-log"]');
+          cp.onclick = e2 => { e2.stopPropagation(); navigator.clipboard?.writeText(log.raw).catch(() => {}); toast('已复制原始日志'); };
+        }
+      }
+    });
+  });
+}
+$('#searchGo').onclick = runSearch;
+$('#searchQ').addEventListener('keydown', ev => { if (ev.key === 'Enter') runSearch(); });
+$$('#searchRange button').forEach(b => b.onclick = () => { $$('#searchRange button').forEach(x => x.classList.toggle('on', x === b)); runSearch(); });
+['#searchDev', '#searchSev', '#searchRegex'].forEach(s => $(s).addEventListener('change', runSearch));
+
+/* ============================================================
+   Devices
+   ============================================================ */
+function renderDevices() {
+  $('#deviceGrid').innerHTML = DEVICES.map(d => {
+    const statusTone = d.status === 'online' ? 'ok' : d.status === 'warn' ? 'warn' : 'off';
+    const statusText = d.status === 'online' ? '在线' : d.status === 'warn' ? '需关注' : '离线';
+    return `<div class="card hover device-card" style="--dev-c:${d.color};--dev-soft:${d.soft};--dev-glow:${d.glow}">
+      <i class="glow"></i>
+      <div class="device-top">
+        <span class="device-icon">${ICONS[d.type] || ICONS.router}</span>
+        <div class="device-name"><b>${esc(d.name)}</b><span>${esc(d.host)} · ${esc(d.ip)}</span></div>
+        <span class="device-status"><i class="dot ${statusTone}"></i>${statusText}</span>
+      </div>
+      <div class="device-stats">
+        <div class="cell">累计日志<b>${fmtInt(d.n)}</b></div>
+        <div class="cell">当前速率<b>${d.rate} /s</b></div>
+        <svg class="device-spark" viewBox="0 0 84 30"><path d="${sparkPath(d.trend)}"/></svg>
+      </div>
+      <div class="device-foot">
+        <span class="last">最近上报：${fmtRel(d.last)}</span>
+        <button class="btn ghost sm" data-dev-view="${d.id}">查看</button>
+        <button class="btn sm" data-dev-ai="${d.id}">✦ 问 AI</button>
+      </div>
+    </div>`;
+  }).join('');
+  $$('#deviceGrid [data-dev-ai]').forEach(b => b.onclick = () => openAI({ device: b.dataset.devAi }));
+  $$('#deviceGrid [data-dev-view]').forEach(b => b.onclick = () => { $('#searchDev').value = b.dataset.devView; go('search'); $('#searchDev').value = b.dataset.devView; runSearch(); });
+}
+$('#devAddMock').onclick = () => { renderDevices(); toast('设备状态已刷新（演示数据）'); };
+
+/* ============================================================
+   Rules & alerts
+   ============================================================ */
+const rules = [
+  { id: 1, name: 'SSH 登录失败', enabled: true, kw: ['SSH', '失败'], ex: ['公钥'], merge: 60, cool: 5, channel: 'PushPlus', last: '3 分钟前 · 命中 2 条', desc: '监控来自外部的 SSH 认证失败，排除已配置公钥的正常登录。' },
+  { id: 2, name: 'NVR 存储异常', enabled: true, kw: ['磁盘', '超时'], ex: ['已恢复'], merge: 60, cool: 5, channel: 'Bark', last: '25 秒前 · 命中 1 条', desc: '关注录像写入超时与索引损坏，第一时间通知。' },
+  { id: 3, name: '普通面板登录（排除 SSH）', enabled: false, kw: ['登录'], ex: ['SSH'], merge: 60, cool: 3, channel: '企业微信', last: '2 小时前', desc: '登录成功事件，排除 SSH 以与 SSH 登录告警区分。' }
+];
+const alerts = [
+  ['err', 'SSH 登录失败 · 核心路由', '2 分钟前', '关键词「SSH 失败」命中 2 条（已合并）：error: PAM: Authentication failure for root from 203.0.113.24'],
+  ['err', 'NVR 存储异常 · 监控 NVR', '25 秒前', '磁盘写入超时：/dev/sdb 平均响应时间 3820ms，录像分片保存失败'],
+  ['warn', 'NVR 存储异常 · 监控 NVR', '12 分钟前', '摄像头 cam-garage 心跳超时，已重连 3 次仍未恢复'],
+  ['warn', '普通面板登录 · fnOS', '1 小时前', '关键词「登录」命中 1 条（已排除 SSH）']
+];
+function renderRules() {
+  $('#ruleList').innerHTML = rules.map(r => `
+    <div class="card hover rule-card">
+      <div class="rule-head">
+        <b>${esc(r.name)}</b>
+        <label class="switch"><input type="checkbox" data-rule="${r.id}"${r.enabled ? ' checked' : ''}><span></span></label>
+      </div>
+      <p class="rule-desc">${esc(r.desc)}</p>
+      <div class="rule-kw">
+        ${r.kw.map(k => `<span class="kw-tag">${esc(k)}</span>`).join('')}
+        ${r.ex.length ? `<span style="color:var(--dim-2);font-size:10.5px;align-self:center">排除</span>` + r.ex.map(k => `<span class="kw-tag ex">${esc(k)}</span>`).join('') : ''}
+      </div>
+      <div class="rule-meta">
+        <span class="chip">合并 ${r.merge}s</span><span class="chip">冷却 ${r.cool}min</span>
+        <span class="chip teal">${esc(r.channel)}</span>
+        <span class="spacer">${esc(r.last)}</span>
+        <button class="btn ghost sm" data-ai-open="rule">✦ 问 AI</button>
+      </div>
+    </div>`).join('');
+  $$('#ruleList [data-rule]').forEach(sw => sw.onchange = () => {
+    const r = rules.find(x => x.id === Number(sw.dataset.rule));
+    r.enabled = sw.checked;
+    toast(`规则「${r.name}」已${sw.checked ? '启用' : '停用'}`);
+  });
+  $$('#ruleList [data-ai-open]').forEach(b => b.onclick = () => openAI({ logs: baseLogs.filter(l => l.sev <= 4).slice(0, 3), question: '最近这些报错之间有关联吗？应该先处理哪一个？' }));
+  $('#alertTimeline').innerHTML = alerts.map(([tone, title, t, desc]) => `
+    <div class="tl-row"><i class="dot ${tone} tl-ico"></i>
+      <div><div class="tl-title"><b>${esc(title)}</b><time>${esc(t)}</time></div><p>${esc(desc)}</p></div>
+      <button class="btn ghost sm" data-alert-ai="1">分析</button>
+    </div>`).join('');
+  $$('#alertTimeline [data-alert-ai]').forEach(b => b.onclick = () => openAI({ logs: baseLogs.filter(l => l.sev <= 4).slice(0, 2), question: '请解释这条告警的原因，并告诉我应该怎么处理？' }));
+}
+$('#newRuleBtn').onclick = () => toast('演示环境：新建规则暂未开放');
+
+/* ============================================================
+   Reports
+   ============================================================ */
+const reports = [
+  { id: 1, kind: 'daily', title: '日志日报 · 12-26 · 核心路由飙升的异常原因', ai: true, time: '今天 08:00', model: 'deepseek-flash', excerpt: '昨日共入库 236,480 条日志，较前日上升 9.1%。核心路由 wappd 的高频重连是主要增量；fnOS 的 root 登录失败 2 次，来自同一公网地址，需要优先确认。' },
+  { id: 2, kind: 'weekly', title: '日志周报 · 12-20 ~ 12-26 · 按设备分析', ai: true, time: '昨天 08:00', model: 'deepseek-flash', excerpt: '本周监控 NVR 的磁盘写入超时出现 14 次，集中在每天 20:00–23:00 的录像高峰；其余设备状态正常。散热方面，fnOS CPU 温度有 3 次触发 80°C 阈值。' },
+  { id: 3, kind: 'device', title: '设备 AI 报告 · 监控 NVR · 12-20 ~ 12-27', ai: true, time: '2 小时前', model: 'deepseek-flash', excerpt: '设备整体需关注：磁盘 /dev/sdb 平均响应时间持续升高，已出现 4 次录像分片保存失败；建议先检查 SMART 与备件更换。' },
+  { id: 4, kind: 'alert', title: '告警 AI 分析 · SSH 登录失败', ai: true, time: '3 小时前', model: 'deepseek-flash', excerpt: '该告警为外部地址 203.0.113.24 对 root 的密码爆破尝试。sshd 配置已禁止密码登录，成功率极低；建议封禁来源 IP 并开启 fail2ban。' }
+];
+const REPORT_BODY = {
+  daily: `## 总体判断
+昨日系统整体运行平稳，但「核心路由」的 5G 关联与 wappd 收包异常显著升高，需关注无线侧稳定性；同时检测到外部地址对 fnOS root 的登录失败尝试。
+
+## 按设备分析
+### 核心路由（192.168.1.1）
+- **状态**：需关注
+- **依据**：wappd 出现 14 次「STA 信号强度低于阈值」与漫游探测失败，占昨日异常日志的 42%。
+- **建议**：检查 5G 信道 44 的干扰与漫游门限（当前 -78dBm），必要时提高到 -72dBm。
+
+### fnOS 主机（192.168.1.10）
+- **状态**：需关注
+- **依据**：\`sshd\` 记录 2 次 \`PAM: Authentication failure for root\`，来源 \`203.0.113.24\`。
+- **建议**：确认 sshd 仅允许密钥登录；在防火墙侧封禁来源 IP。
+
+### 监控 NVR（192.168.1.31）
+- **状态**：异常
+- **依据**：\`/dev/sdb\` 写入超时 3820ms，录像分片保存失败 1 次。
+- **建议**：立即查看 SMART 健康状态（\`smartctl -a /dev/sdb\`），避免磁盘故障导致录像丢失。
+
+## 优先处理
+1. 检查 NVR 磁盘健康度并备份最近录像索引。
+2. 封禁 203.0.113.24 对 SSH 的访问并验证仅密钥登录。
+3. 调整核心路由漫游阈值，观察 24 小时无线日志变化。
+
+> 内容由AI审查，仅供参考。`
+};
+let reportSeq = 5;
+function renderReports() {
+  $('#reportList').innerHTML = reports.map(r => `
+    <div class="card hover report-card">
+      <div class="report-top"><span class="kind-badge ${r.kind}">${{ daily: '日报', weekly: '周报', alert: '告警分析', device: '设备报告', custom: '自定义报告' }[r.kind]}</span>${r.ai ? '<span class="badge-ai">AI 分析</span>' : ''}<span style="margin-left:auto;font-size:10px;color:var(--dim-2)">${esc(r.time)}</span></div>
+      <h4>${esc(r.title)}</h4>
+      <p class="report-excerpt">${esc(r.excerpt)}</p>
+      <div class="report-foot"><span class="chip mono">${esc(r.model || '本地统计')}</span><span style="margin-left:auto"></span>
+        <button class="btn ghost sm" data-report="${r.id}">查看报告</button>
+        <button class="btn ghost sm" data-report-del="${r.id}">删除</button>
+      </div>
+    </div>`).join('');
+  $$('#reportList [data-report]').forEach(b => b.onclick = () => openReport(reports.find(r => r.id === Number(b.dataset.report))));
+  $$('#reportList [data-report-del]').forEach(b => b.onclick = () => {
+    const r = reports.find(x => x.id === Number(b.dataset.reportDel));
+    reports.splice(reports.indexOf(r), 1);
+    renderReports();
+    toast('已删除报告（演示）');
+  });
+}
+$('#genReportBtn').onclick = () => openDemoReportDialog();
+function openDemoReportDialog() {
+  const now = new Date();
+  const p2 = n => String(n).padStart(2, '0');
+  const fmtD = d => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const yest = new Date(today); yest.setDate(yest.getDate() - 1);
+  const wf = new Date(today); wf.setDate(wf.getDate() - 7);
+  const devOpts = DEVICES.map(d => `<option value="${d.id}">${esc(d.name)} · ${esc(d.ip)}</option>`).join('');
+  $('#reportModal').innerHTML = `
+    <div style="display:flex;align-items:flex-start;gap:10px">
+      <div style="flex:1"><h3>生成报告</h3><div class="meta">选择报告类型、统计时间与要包含的详细内容；演示环境会生成本地模拟报告</div></div>
+      <button class="modal-close" id="rgClose" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="form-rows" style="margin-top:12px">
+      <div class="row2">
+        <label class="fld"><span>报告类型</span>
+          <select id="rgKind">
+            <option value="daily">日报（按日汇总，可改日期）</option>
+            <option value="weekly">周报（近 7 天，可改日期）</option>
+            <option value="custom">自定义时间段</option>
+            <option value="device">设备报告（单台设备）</option>
+            <option value="alert">告警分析（最近告警 + AI 解读）</option>
+          </select>
+        </label>
+        <label class="fld" id="rgDaysFld" style="display:none"><span>统计天数</span>
+          <select id="rgDays"><option value="7">近 7 天</option><option value="14">近 14 天</option><option value="30">近 30 天</option></select>
+        </label>
+        <div class="fld" id="rgAIWrap"><span>AI 分析</span>
+          <label class="check" style="height:34px;border:1px solid var(--line);border-radius:10px;padding:0 10px;background:var(--card-2);display:flex"><input type="checkbox" class="ui-sw" id="rgAI" checked><span>在报告正文后附带 AI 分析</span></label>
+        </div>
+      </div>
+      <label class="fld" id="rgDevFld" style="display:none"><span>设备（只能选择已有设备）</span>
+        <select id="rgDevice">${devOpts}</select>
+      </label>
+      <div class="row2" id="rgDateRow">
+        <label class="fld"><span>开始日期（含当天 00:00）</span><input type="date" id="rgFrom" value="${fmtD(yest)}"></label>
+        <label class="fld"><span>结束日期（含当天全天）</span><input type="date" id="rgTo" value="${fmtD(yest)}"></label>
+      </div>
+      <div id="rgSections">
+        <div class="rg-sec-title">详细内容（至少选一项；AI 分析由上方开关控制）</div>
+        <div class="rg-sec-grid">
+          <label class="check"><input type="checkbox" class="ui-sw" id="rgSecSummary" checked>统计区间与新增日志</label>
+          <label class="check"><input type="checkbox" class="ui-sw" id="rgSecSeverity" checked>级别分布</label>
+          <label class="check"><input type="checkbox" class="ui-sw" id="rgSecDevices" checked>按设备分析（逐台统计）</label>
+          <label class="check"><input type="checkbox" class="ui-sw" id="rgSecRepeats" checked>重复最多的日志</label>
+          <label class="check"><input type="checkbox" class="ui-sw" id="rgSecAlerts" checked>触发的告警</label>
+        </div>
+      </div>
+      <p class="hint-tip" id="rgHint"></p>
+    </div>
+    <div class="actions" style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+      <button class="btn ghost" id="rgCancel" type="button">取消</button>
+      <button class="btn" id="rgSubmit" type="button">开始生成</button>
+    </div>`;
+  showDemoMask($('#reportMask'));
+  $('#rgClose').onclick = closeReport;
+  $('#rgCancel').onclick = closeReport;
+  const kindEl = $('#rgKind');
+  const syncKind = () => {
+    const k = kindEl.value;
+    const isAlert = k === 'alert', isDev = k === 'device';
+    $('#rgDevFld').style.display = isDev ? '' : 'none';
+    $('#rgDaysFld').style.display = isDev ? '' : 'none';
+    $('#rgDateRow').style.display = (isAlert || isDev) ? 'none' : '';
+    $('#rgSections').style.display = (isAlert || isDev) ? 'none' : '';
+    $('#rgAIWrap').style.display = isAlert ? 'none' : '';
+    if (k === 'daily') { $('#rgFrom').value = fmtD(yest); $('#rgTo').value = fmtD(yest); }
+    else if (k === 'weekly') { $('#rgFrom').value = fmtD(wf); $('#rgTo').value = fmtD(yest); }
+    let hint = '';
+    if (k === 'daily') hint = '日报：按所选日期（默认昨天）汇总统计；演示环境统计全部设备。';
+    else if (k === 'weekly') hint = `周报：默认近 7 天（${fmtD(wf)} ~ ${fmtD(yest)}），可修改起止日期。`;
+    else if (k === 'custom') hint = '自定义时间段：按所选起止日期汇总统计。';
+    else if (k === 'device') hint = '设备报告：汇总该设备近 N 天的统计，并由 AI 给出设备概况、异常与风险、建议动作。';
+    else hint = '告警分析：读取最近告警记录并结合近 24 小时日志，由 AI 解读原因与处理建议。';
+    $('#rgHint').textContent = hint;
+  };
+  syncKind();
+  kindEl.onchange = syncKind;
+  $('#rgSubmit').onclick = () => {
+    const k = kindEl.value;
+    const fromS = $('#rgFrom').value, toS = $('#rgTo').value;
+    let title = '', kind = k, ai = $('#rgAI').checked, rangeText = '';
+    if (k === 'device') {
+      const d = DEV[$('#rgDevice').value] || DEVICES[0];
+      const days = Number($('#rgDays').value) || 7;
+      title = `设备 AI 报告 · ${d.name} · 近 ${days} 天`;
+      ai = true;
+      rangeText = `近 ${days} 天`;
+    } else if (k === 'alert') {
+      title = `告警 AI 分析 · ${p2(now.getMonth() + 1)}-${p2(now.getDate())} ${p2(now.getHours())}:${p2(now.getMinutes())}`;
+      ai = true;
+      rangeText = '最近 15 条告警 + 近 24 小时日志';
+    } else {
+      if (!fromS || !toS) { toast('请选择开始日期与结束日期', true); return; }
+      if (fromS > toS) { toast('开始日期不能晚于结束日期', true); return; }
+      const inc = ['rgSecSummary','rgSecSeverity','rgSecDevices','rgSecRepeats','rgSecAlerts'].filter(id => $('#' + id).checked);
+      if (!inc.length && !ai) { toast('请至少选择一项详细内容，或开启 AI 分析', true); return; }
+      rangeText = `${fromS} ~ ${toS}`;
+      if (k === 'weekly') title = `日志周报 · ${fromS} ~ ${toS}`;
+      else if (k === 'custom') title = `日志报告 · ${fromS} ~ ${toS}`;
+      else title = `日志日报 · ${fromS}${fromS !== toS ? ' ~ ' + toS : ''}`;
+      kind = k === 'weekly' ? 'weekly' : k === 'custom' ? 'custom' : 'daily';
+    }
+    const sections = ['rgSecSummary','rgSecSeverity','rgSecDevices','rgSecRepeats','rgSecAlerts'].filter(id => $('#' + id).checked).length;
+    let excerpt = k === 'alert' ? '最近告警集中在核心路由 WAN 链路抖动与打印机卡纸/缺纸，均为局部问题，建议先排查 WAN 口链路与耗材。'
+      : k === 'device' ? '设备整体需关注：磁盘 /dev/sdb 平均响应时间持续升高，已出现 4 次录像分片保存失败；建议先检查 SMART 与备件更换。'
+      : `统计区间 ${rangeText}：系统整体运行平稳，核心路由 WAN 链路抖动与监控 NVR 写入超时最值得优先关注；${ai ? '已附带 AI 分析建议。' : '仅包含本地统计。'}`;
+    const rep = { id: reportSeq++, kind, title, ai, time: '刚刚', model: ai ? 'deepseek-flash' : '本地统计', excerpt };
+    reports.unshift(rep);
+    closeReport();
+    renderReports();
+    toast('已生成：' + title);
+    setTimeout(() => openReport(rep), 240);
+  };
+}
+function showDemoMask(mask) {
+  if (!mask) return;
+  if (mask._t) { clearTimeout(mask._t); mask._t = null; }
+  mask.classList.remove('closing');
+  mask.classList.add('show');
+}
+function hideDemoMask(mask) {
+  if (!mask || !mask.classList.contains('show') || mask.classList.contains('closing')) return;
+  mask.classList.add('closing');
+  mask._t = setTimeout(() => { mask._t = null; mask.classList.remove('show', 'closing'); }, 190);
+}
+function openReport(r) {
+  $('#reportModal').innerHTML = `
+    <div style="display:flex;align-items:flex-start;gap:10px">
+      <div style="flex:1"><h3>${esc(r.title)}</h3><div class="meta">${esc(r.time)} · 模型 ${esc(r.model || '本地统计')} · 内容由AI审查，仅供参考</div></div>
+      <button class="modal-close" id="reportClose" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="content">${mdToHtml(REPORT_BODY[r.kind] || REPORT_BODY.daily)}</div>`;
+  showDemoMask($('#reportMask'));
+  $('#reportClose').onclick = closeReport;
+}
+function closeReport() { hideDemoMask($('#reportMask')); }
+$('#reportMask').addEventListener('click', ev => { if (ev.target === $('#reportMask')) closeReport(); });
+
+/* ============================================================
+   AI Dialog
+   ============================================================ */
+const AI_MAX = 10;
+let ai = null;
+function openAI(opts = {}) {
+  const attached = [];
+  (opts.logs || []).forEach(l => { if (l && l.id && !attached.some(x => x.id === l.id)) attached.push({ ...l }); });
+  ai = {
+    attached: attached.slice(0, AI_MAX), history: [], loading: false,
+    device: opts.device || '', sev: '', q: '', prefill: opts.question || '',
+    selectedRuleQuestion: '', convId: null
+  };
+  const mask = $('#aiMask');
+  showDemoMask(mask);
+  $('#aiHistPanel').classList.remove('show');
+  $('#aiHistBtn').classList.remove('soft');
+  $('#aiDev').value = ai.device;
+  $('#aiSev').value = '';
+  $('#aiQ').value = '';
+  $('#aiInput').value = ai.prefill;
+  renderAIPicker();
+  renderAIAttached();
+  renderAIMsgs();
+  autoGrow();
+  setTimeout(() => { if ($('#aiInput')) { $('#aiInput').focus(); if (ai.prefill) $('#aiInput').setSelectionRange(ai.prefill.length, ai.prefill.length); } }, 80);
+}
+$('#aiClose').onclick = closeAI;
+$('#aiMask').addEventListener('click', ev => { if (ev.target === $('#aiMask')) closeAI(); });
+$('#aiNew').onclick = () => {
+  if (!ai) return;
+  if (ai.loading) { toast('AI 正在回复中，请稍候…', true); return; }
+  ai.history = [];
+  ai.convId = null;
+  closeAIHist();
+  renderAIMsgs();
+  toast('已开始新对话（已选日志保留）');
+};
+
+/* ---------- AI 历史对话（保存在本机浏览器 localStorage） ---------- */
+const AI_HIST_KEY = 'fnl-demo-ai-history';
+let aiHistOpen = false;
+function loadAIHist() {
+  try { const v = JSON.parse(localStorage.getItem(AI_HIST_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+}
+function saveAIHist(list) {
+  try { localStorage.setItem(AI_HIST_KEY, JSON.stringify(list.slice(0, 30))); } catch (e) { /* 存满/隐身模式忽略 */ }
+}
+function histTime(ts) {
+  const d = new Date(ts), n = new Date();
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.toDateString() === n.toDateString() ? `今天 ${hm}` : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+}
+function persistAI() {
+  if (!ai || !ai.history.length) return;
+  if (!ai.convId) ai.convId = Date.now();
+  const list = loadAIHist();
+  const first = ai.history.find(m => m.role === 'user');
+  const rec = {
+    id: ai.convId, ts: Date.now(),
+    title: ((first && first.content) || '新对话').replace(/\s+/g, ' ').slice(0, 46),
+    history: ai.history.map(m => ({ role: m.role, content: m.content, attach: (m.attach || []).map(l => ({ id: l.id, ts: l.ts, dev: l.dev, host: l.host, ip: l.ip, app: l.app, sev: l.sev, msg: l.msg })) })),
+    attached: ai.attached.map(l => ({ id: l.id, ts: l.ts, dev: l.dev, host: l.host, ip: l.ip, app: l.app, sev: l.sev, msg: l.msg })),
+    device: ai.device || ''
+  };
+  const i = list.findIndex(x => x.id === rec.id);
+  if (i >= 0) list.splice(i, 1, rec); else list.unshift(rec);
+  list.sort((a, b) => b.ts - a.ts);
+  saveAIHist(list);
+  if (aiHistOpen) renderAIHist();
+}
+function renderAIHist() {
+  const panel = $('#aiHistPanel');
+  if (!panel) return;
+  const list = loadAIHist();
+  panel.innerHTML = `<div class="ai-hist-head"><b>历史对话</b><span>共 ${list.length} 条 · 仅保存在本机浏览器</span>${list.length ? '<button type="button" class="ai-hist-clear" id="aiHistClear">清空</button>' : ''}</div>` +
+    (list.length ? list.map(r => `
+      <div class="ai-hist-item${ai && ai.convId === r.id ? ' on' : ''}" data-hist="${r.id}" role="option">
+        <div class="ai-hist-main"><b>${esc(r.title || '新对话')}</b><small>${histTime(r.ts)} · ${(r.history || []).length} 条消息${r.attached && r.attached.length ? ' · 附 ' + r.attached.length + ' 条日志' : ''}</small></div>
+        <button type="button" class="ai-hist-del" data-hist-del="${r.id}" title="删除这条记录">×</button>
+      </div>`).join('')
+      : '<div class="ai-hist-empty">还没有历史对话<br>发送一次对话后会自动保存在本机浏览器</div>');
+  panel.querySelectorAll('.ai-hist-item').forEach(el => el.onclick = ev => {
+    if (ev.target.closest('.ai-hist-del')) return;
+    loadAIHistRecord(Number(el.dataset.hist));
+  });
+  panel.querySelectorAll('.ai-hist-del').forEach(b => b.onclick = ev => {
+    ev.stopPropagation();
+    saveAIHist(loadAIHist().filter(r => r.id !== Number(b.dataset.histDel)));
+    renderAIHist();
+    toast('已删除这条历史对话');
+  });
+  const clr = $('#aiHistClear');
+  if (clr) clr.onclick = () => {
+    if (!loadAIHist().length) return;
+    saveAIHist([]);
+    renderAIHist();
+    toast('已清空历史对话');
+  };
+}
+function loadAIHistRecord(id) {
+  if (!ai) return;
+  if (ai.loading) { toast('AI 正在回复中，请稍候…', true); return; }
+  const rec = loadAIHist().find(r => r.id === id);
+  if (!rec) return;
+  ai.history = (rec.history || []).map(m => ({ role: m.role, content: m.content, attach: m.attach || [] }));
+  ai.attached = (rec.attached || []).slice(0, AI_MAX).map(l => ({ ...l }));
+  ai.device = rec.device || '';
+  const devSel = $('#aiDev');
+  devSel.value = ai.device;
+  if (devSel.value !== ai.device) ai.device = '';
+  ai.convId = rec.id;
+  closeAIHist();
+  renderAIPicker(); renderAIAttached(); renderAIMsgs();
+  toast('已载入历史对话，可继续追问');
+}
+function closeAIHist() { aiHistOpen = false; $('#aiHistPanel').classList.remove('show'); $('#aiHistBtn').classList.remove('soft'); }
+$('#aiHistBtn').onclick = ev => {
+  ev.stopPropagation();
+  aiHistOpen = !aiHistOpen;
+  $('#aiHistPanel').classList.toggle('show', aiHistOpen);
+  $('#aiHistBtn').classList.toggle('soft', aiHistOpen);
+  if (aiHistOpen) renderAIHist();
+};
+document.addEventListener('click', ev => { if (aiHistOpen && !ev.target.closest('#aiHistPanel') && !ev.target.closest('#aiHistBtn')) closeAIHist(); });
+function closeAI() {
+  closeAIHist();
+  hideDemoMask($('#aiMask'));
+}
+$('#aiBtn').onclick = () => openAI({});
+$$('[data-ai-open]').forEach(b => b.onclick = () => {
+  if (b.dataset.aiOpen === 'device') openAI({ device: b.dataset.device || '' });
+  else openAI({});
+});
+function aiFilteredLogs() {
+  const dev = $('#aiDev').value, sev = $('#aiSev').value, q = $('#aiQ').value.trim().toLowerCase();
+  return baseLogs.concat(liveLogs.slice(0, 10)).filter((l, i, arr) => arr.findIndex(x => x.id === l.id) === i).filter(l => {
+    if (dev && l.dev !== dev) return false;
+    if (sev === 'err' && l.sev > 3) return false;
+    if (sev === 'warn' && l.sev > 4) return false;
+    if (sev === 'info' && l.sev !== 6) return false;
+    if (q && !l.msg.toLowerCase().includes(q) && !l.app.toLowerCase().includes(q)) return false;
+    return true;
+  }).sort((a, b) => b.ts - a.ts);
+}
+function renderAIPicker() {
+  if (!ai) return;
+  const rows = aiFilteredLogs();
+  const box = $('#aiLogList');
+  if (!rows.length) { box.innerHTML = '<div class="empty-state" style="padding:26px 8px"><b>没有匹配的日志</b>调整筛选条件试试</div>'; return; }
+  box.innerHTML = rows.map(l => {
+    const d = DEV[l.dev], on = ai.attached.some(x => x.id === l.id);
+    return `<label class="ai-log-item${on ? ' on' : ''}">
+      <input type="checkbox" data-pick="${l.id}"${on ? ' checked' : ''}>
+      <div class="ai-log-main">
+        <div class="ai-log-top">${sevBadge(l.sev)}<span class="devn">${esc(d.name)}</span><span class="tm">${fmtTime(l.ts)}</span></div>
+        <div class="ai-log-msg">${esc(l.app)}：${esc(l.msg)}</div>
+      </div>
+    </label>`;
+  }).join('');
+  box.querySelectorAll('input[data-pick]').forEach(cb => cb.onchange = () => {
+    const log = (baseLogs.concat(liveLogs.slice(0, 10)).find(x => x.id === Number(cb.dataset.pick)));
+    if (!log) return;
+    if (cb.checked) {
+      if (ai.attached.length >= AI_MAX) { cb.checked = false; toast(`最多加入 ${AI_MAX} 条日志`, true); return; }
+      if (!ai.attached.some(x => x.id === log.id)) ai.attached.push({ ...log });
+    } else {
+      ai.attached = ai.attached.filter(x => x.id !== log.id);
+    }
+    renderAIPicker(); renderAIAttached();
+  });
+}
+function renderAIAttached() {
+  if (!ai) return;
+  const box = $('#aiAttached');
+  if (!ai.attached.length) {
+    box.innerHTML = `<span class="ai-att-empty">尚未选择日志：可在左侧勾选对应日志加入对话（可选，最多 ${AI_MAX} 条）</span>`;
+    return;
+  }
+  box.innerHTML = `<span class="ai-att-label">已加入对话 ${ai.attached.length}/${AI_MAX}</span>` + ai.attached.map(l => {
+    const d = DEV[l.dev];
+    return `<span class="ai-chip" title="${esc(l.msg)}"><span>${esc(fmtTime(l.ts))} ${esc(d.name)} · ${esc(l.app)}</span><button type="button" data-unpick="${l.id}">×</button></span>`;
+  }).join('');
+  box.querySelectorAll('[data-unpick]').forEach(b => b.onclick = () => {
+    ai.attached = ai.attached.filter(x => x.id !== Number(b.dataset.unpick));
+    renderAIPicker(); renderAIAttached();
+  });
+}
+function aiWelcome() {
+  return `我是**日志排错助手**。可以问我某台设备为什么报错；在左侧**勾选对应日志**加入对话后，我会结合日志内容分析原因并给出排查建议。`;
+}
+function renderAIMsgs() {
+  if (!ai) return;
+  const box = $('#aiMsgs');
+  let html = `<div class="ai-msg assistant"><div class="ai-avatar">AI</div><div class="ai-bubble md">${mdToHtml(aiWelcome())}
+    <div class="ai-suggest">
+      <button data-suggest="这台设备为什么一直报错？">这台设备为什么一直报错？</button>
+      <button data-suggest="帮我按严重程度总结选中的日志">总结选中的日志</button>
+      <button data-suggest="给出可以立刻执行的排查步骤">给出排查步骤</button>
+    </div></div></div>`;
+  for (const m of ai.history) {
+    if (m.role === 'user') {
+      const chips = (m.attach || []).map(l => `<span class="ai-mini-chip">${esc(fmtTime(l.ts))} · ${esc(DEV[l.dev].name)} · ${esc(l.app)}</span>`).join('');
+      html += `<div class="ai-msg user"><div class="ai-bubble">${esc(m.content)}${chips ? `<div class="ai-mini-chips">${chips}</div>` : ''}</div></div>`;
+    } else {
+      html += `<div class="ai-msg assistant"><div class="ai-avatar">AI</div><div class="ai-bubble md">${mdToHtml(m.content)}</div></div>`;
+    }
+  }
+  if (ai.loading) {
+    html += `<div class="ai-msg assistant"><div class="ai-avatar">AI</div><div class="ai-bubble"><span class="ai-typing"><i></i><i></i><i></i></span> 正在结合日志分析…</div></div>`;
+  }
+  box.innerHTML = html;
+  box.scrollTop = box.scrollHeight;
+  box.querySelectorAll('[data-suggest]').forEach(b => b.onclick = () => {
+    const inp = $('#aiInput'); inp.value = b.dataset.suggest; inp.focus(); autoGrow();
+  });
+}
+function autoGrow() { const el = $('#aiInput'); el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 112) + 'px'; }
+$('#aiInput').addEventListener('input', autoGrow);
+$('#aiInput').addEventListener('keydown', ev => {
+  if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); sendAI(); }
+});
+$('#aiSend').onclick = sendAI;
+['#aiDev', '#aiSev'].forEach(s => $(s).addEventListener('change', renderAIPicker));
+$('#aiQ').addEventListener('input', renderAIPicker);
+$('#aiSub').textContent = '模型：deepseek-flash · 可勾选日志一起分析';
+function buildMockReply(question, attached) {
+  const byDev = {};
+  attached.forEach(l => { (byDev[l.dev] ||= []).push(l); });
+  const devNames = Object.keys(byDev).map(id => DEV[id].name);
+  if (!attached.length) {
+    if (/日志|报错|错误/.test(question)) return `还没有选择具体日志。请在左侧日志列表中**勾选相关日志**（最多 ${AI_MAX} 条）加入对话，我就能结合真实日志内容帮你定位原因。\n\n也可以先告诉我：哪台设备、大概什么时间开始、是否有重启或改过配置。`;
+    return `收到。要更准确地判断设备报错原因，建议在左侧**勾选对应日志**加入对话；我会结合日志中的时间、程序和错误信息分析。`;
+  }
+  const firstDev = Object.keys(byDev)[0];
+  const dev = DEV[firstDev];
+  const errs = attached.filter(l => l.sev <= 3);
+  const warns = attached.filter(l => l.sev === 4);
+  const lines = [];
+  lines.push(`## 初步结论`);
+  if (devNames.length === 1) lines.push(`从选中的 ${attached.length} 条日志看，问题集中在 **${dev.name}（${dev.ip}）**，${errs.length ? `其中 ${errs.length} 条为错误级别，建议优先处理。` : '目前以警告为主，暂未发现致命错误。'}`);
+  else lines.push(`选中的 ${attached.length} 条日志涉及 **${devNames.join('、')}**，${errs.length ? `有 ${errs.length} 条错误需要优先看，其余多为连锁反应。` : '整体以警告和信息为主，风险可控。'}`);
+  lines.push(`## 关键日志`);
+  attached.slice(0, 4).forEach(l => lines.push(`- \`${l.app}\` ｜ ${DEV[l.dev].name} ｜ ${SEV_LABEL[l.sev]}：${l.msg}`));
+  lines.push(`## 可能原因`);
+  const joined = attached.map(l => l.msg).join(' ');
+  if (/温度|thermal|cpu/i.test(joined)) lines.push(`- 设备温度或负载持续偏高，触发降频/保护阈值；常见于散热孔积灰、风扇转速异常或长时间高负载。`);
+  else if (/磁盘|disk|超时|timeout|sdb/i.test(joined)) lines.push(`- 存储设备 I/O 响应变慢，可能是磁盘老化、坏道或写入高峰导致缓冲区打满。`);
+  else if (/ssh|pam|authentication|登录/i.test(joined)) lines.push(`- 存在外部地址对管理账号的认证尝试；若已禁用密码登录，风险主要是扫描与日志噪声。`);
+  else if (/upstream|nginx|timeout/i.test(joined)) lines.push(`- 上游服务响应慢或连接被拒绝，导致反向代理超时；也可能是本机服务重启期间产生的瞬时错误。`);
+  else if (/信号|rssi|漫游|sta/i.test(joined)) lines.push(`- 无线客户端信号弱或 AP 负载较高，触发了漫游探测与重连；需检查信道干扰和漫游阈值。`);
+  else lines.push(`- 从日志上下文看，更可能是程序依赖服务不可用或配置变更引起；需要结合同时间段的系统日志确认。`);
+  if (warns.length) lines.push(`- 同时存在 ${warns.length} 条警告，可能是同一问题的早期信号。`);
+  lines.push(`## 建议动作`);
+  if (/磁盘|disk|超时|timeout|sdb/i.test(joined)) {
+    lines.push(`1. 检查磁盘健康：\`smartctl -a /dev/sdb\`，确认是否有重映射扇区或 I/O 错误。`);
+    lines.push(`2. 查看内核日志：\`dmesg | grep -i sdb\`，排查线缆/供电问题。`);
+    lines.push(`3. 若现象持续，先暂停该盘录像写入并备份索引，准备更换磁盘。`);
+  } else if (/ssh|pam|authentication|登录/i.test(joined)) {
+    lines.push(`1. 确认 sshd 仅允许密钥登录：\`grep -E 'PasswordAuthentication|PermitRootLogin' /etc/ssh/sshd_config\`。`);
+    lines.push(`2. 在防火墙侧封禁异常来源 IP，必要时启用 fail2ban。`);
+    lines.push(`3. 观察该来源是否还访问了其他端口，排除进一步扫描。`);
+  } else if (/信号|rssi|漫游|sta/i.test(joined)) {
+    lines.push(`1. 检查 AP 信道占用与干扰，尝试固定到更干净的信道。`);
+    lines.push(`2. 适当调整漫游 RSSI 阈值，并确认弱信号终端是否需要更换位置。`);
+    lines.push(`3. 观察 24 小时内 STA 断连次数是否下降。`);
+  } else {
+    lines.push(`1. 先确认相关服务状态：\`systemctl status <服务名>\` 与最近日志。`);
+    lines.push(`2. 核对问题发生前是否有配置/固件变更，并对比前后日志。`);
+    lines.push(`3. 如仍无法定位，把同一时间段的更多日志加入对话继续分析。`);
+  }
+  lines.push(`\n> 以上为演示环境的模拟分析；接入模型后会结合模型推理给出真实建议。`);
+  return lines.join('\n');
+}
+async function sendAI() {
+  if (!ai || ai.loading) return;
+  const inp = $('#aiInput');
+  const text = inp.value.trim();
+  if (!text && !ai.attached.length) { toast('请输入问题，或先在左侧勾选日志', true); inp.focus(); return; }
+  const question = text || '请分析我选中的这些日志，说明可能是什么原因并给出排查建议。';
+  const attachNow = ai.attached.map(x => ({ ...x }));
+  ai.history.push({ role: 'user', content: question, attach: attachNow });
+  inp.value = ''; autoGrow();
+  ai.loading = true;
+  $('#aiSend').disabled = true; $('#aiSend').textContent = '思考中…';
+  renderAIMsgs();
+  const reply = buildMockReply(question, attachNow);
+  await new Promise(r => setTimeout(r, 1100 + Math.min(900, reply.length * 2)));
+  if (!ai) return;
+  ai.history.push({ role: 'assistant', content: reply });
+  persistAI();
+  ai.loading = false;
+  $('#aiSend').disabled = false; $('#aiSend').textContent = '发送';
+  renderAIMsgs();
+  inp.focus();
+}
+
+/* ---------- minimal markdown renderer ---------- */
+function mdToHtml(src) {
+  const lines = String(src || '').split('\n');
+  let html = '', list = null, code = false;
+  const inline = t => esc(t)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+  const closeList = () => { if (list) { html += `</${list}>`; list = null; } };
+  for (const raw of lines) {
+    const line = raw;
+    if (/^```/.test(line.trim())) {
+      if (!code) { closeList(); html += '<pre><code>'; code = true; }
+      else { html += '</code></pre>'; code = false; }
+      continue;
+    }
+    if (code) { html += esc(line) + '\n'; continue; }
+    const h = line.match(/^(#{1,3})\s+(.*)$/);
+    if (h) { closeList(); html += `<h${h[1].length + 1}>${inline(h[2])}</h${h[1].length + 1}>`; continue; }
+    if (/^\s*>\s?/.test(line)) { closeList(); html += `<blockquote>${inline(line.replace(/^\s*>\s?/, ''))}</blockquote>`; continue; }
+    const ul = line.match(/^\s*[-*]\s+(.*)$/), ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (ul || ol) {
+      const kind = ul ? 'ul' : 'ol';
+      if (list !== kind) { closeList(); html += `<${kind}>`; list = kind; }
+      html += `<li>${inline((ul || ol)[1])}</li>`;
+      continue;
+    }
+    closeList();
+    if (!line.trim()) continue;
+    html += `<p>${inline(line)}</p>`;
+  }
+  closeList();
+  if (code) html += '</code></pre>';
+  return html || '<p class="dim">（无内容）</p>';
+}
+
+/* ---------- settings demo（完整设置页：演示数据，不会真正保存） ---------- */
+const DEMO_INGEST = {
+  openwrt: `# OpenWrt：把系统日志转发到 fnlogs
+uci set system.@system[0].log_ip='192.168.1.10'
+uci set system.@system[0].log_port='5514'
+uci set system.@system[0].log_proto='udp'
+uci commit system
+/etc/init.d/log restart
+
+# 想用 TCP（更可靠，支持大面积丢包重传）改成 log_proto='tcp'`,
+  linux: `# Debian/Ubuntu：rsyslog 转发
+echo '*.* @192.168.1.10:5514' > /etc/rsyslog.d/90-fnlogs.conf
+systemctl restart rsyslog
+
+# 若用 syslog-ng：
+# destination fn { udp("192.168.1.10" port(5514)); };
+# log { source(s_src); destination(fn); };`,
+  curl: `# 任何能发 HTTP 的设备（摄像头/脚本/网关）
+curl -X POST "http://192.168.1.10:8622/api/ingest?token=<Token>" \\
+  -H 'Content-Type: application/json' \\
+  -d '{"host":"cam-01","severity":4,"msg":"门磁触发"}'
+
+# 纯文本一行一条也行：
+curl -X POST "http://192.168.1.10:8622/api/ingest?token=<Token>&host=cam-01" \\
+  -d '22:10 门磁触发'`,
+  docker: `# Docker 容器日志直接送到 syslog
+docker run --log-driver=syslog \\
+  --log-opt syslog-address=udp://192.168.1.10:5514 \\
+  --log-opt tag="{{.Name}}" \\
+  your-image
+
+# compose：
+# logging:
+#   driver: syslog
+#   options:
+#     syslog-address: "udp://192.168.1.10:5514"`
+};
+let demoIngTab = 'openwrt';
+function renderDemoIngest() {
+  const pre = $('#ingCode'); if (!pre) return;
+  pre.textContent = '';
+  const cp = document.createElement('button'); cp.className = 'cp'; cp.type = 'button'; cp.textContent = '复制';
+  cp.onclick = () => { if (navigator.clipboard) navigator.clipboard.writeText(DEMO_INGEST[demoIngTab]).then(() => toast('已复制'), () => {}); else toast('已复制（演示）'); };
+  const s = document.createElement('span'); s.textContent = DEMO_INGEST[demoIngTab];
+  pre.append(cp, s);
+}
+const DEMO_ARCHIVES = [
+  ['fnlogs-20261214-0446_20261212-2306.tar.gz', 'tar.gz', '11-24 04:46:06 → 12-12 23:06:03', 125181, 1.3],
+  ['fnlogs-20261212-1924_20261212-1924.log', 'log', '11-22 19:24:17 → 11-22 19:24:22', 8, 0.1],
+  ['fnlogs-20261122-1915_20261122-1921.log', 'log', '11-22 19:15:50 → 11-22 19:21:06', 72, 0.3],
+  ['fnlogs-20261122-1904_20261122-1912.log', 'log', '11-22 19:04:43 → 11-22 19:12:21', 66, 0.2],
+  ['fnlogs-20261122-1846_20261122-1846.log', 'log', '11-22 18:46:38 → 11-22 18:46:39', 4, 0.1]
+];
+function demoArchRowHtml([name, fmt, span, rows, mb]) {
+  return `<div class="arch-row">
+      <div class="arch-name">${esc(name)}<span class="fmt">· ${fmt}</span></div>
+      <div class="arch-acts"><button class="btn ghost sm" data-demo-arch="view" type="button">查看</button><button class="btn ghost sm" data-demo-arch="dl" type="button">下载</button><button class="btn danger sm" data-demo-arch="del" type="button">删除</button></div>
+      <div class="arch-meta">${span} · ${fmtInt(rows)} 条 · ${mb} MB</div>
+    </div>`;
+}
+function renderDemoArchives() {
+  const box = $('#archList'); if (!box) return;
+  const LIMIT = 3;
+  box.innerHTML = DEMO_ARCHIVES.slice(0, LIMIT).map(demoArchRowHtml).join('')
+    + (DEMO_ARCHIVES.length > LIMIT ? `<div class="arch-foot"><span class="hint-tip">共 ${DEMO_ARCHIVES.length} 个归档，仅显示最新 ${LIMIT} 个</span><button class="btn ghost sm" data-demo-arch-all="1" type="button">查看全部归档（${DEMO_ARCHIVES.length}）</button></div>` : '');
+}
+function openDemoArchiveModal() {
+  const modal = $('#reportModal');
+  modal.innerHTML = `<div style="display:flex;align-items:flex-start;gap:10px">
+      <div style="flex:1"><h3>全部归档</h3><div class="meta">共 ${DEMO_ARCHIVES.length} 个 · 按时间倒序 · 仅列出本机归档目录中的文件</div></div>
+      <button class="modal-close" id="demoArchClose" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="list arch-modal-list">${DEMO_ARCHIVES.map(demoArchRowHtml).join('')}</div>
+    <div class="actions" style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px"><button class="btn ghost" id="demoArchClose2" type="button">关闭</button></div>`;
+  $('#reportMask').classList.add('show');
+  const close = () => closeReport();
+  $('#demoArchClose').onclick = close;
+  $('#demoArchClose2').onclick = close;
+  modal.querySelectorAll('[data-demo-arch]').forEach(b => b.onclick = () => toast(b.dataset.demoArch === 'view' ? '演示环境：归档内容查看暂未开放' : b.dataset.demoArch === 'dl' ? '演示环境：下载已模拟' : '演示环境：不会删除归档'));
+}
+function fillDemoSettings() {
+  const V = (id, val) => { const el = $('#' + id); if (el) el.value = val; };
+  const C = (id, on) => { const el = $('#' + id); if (el) el.checked = !!on; };
+  V('cfPort', '5514'); V('cfExtra', '1514'); C('cfUDP', true); C('cfTCP', true); C('cfHTTP', true); C('cfAnon', false); C('cfIPv6', false);
+  const tk = $('#cfToken'); if (tk) { tk.value = 'fnl_••••••••••••••••3f2a'; tk.readOnly = true; }
+  V('cfTail', '/vol1/1000/network/*.log\n/var/log/syslog'); C('cfTailFmt', true); C('cfDNS', true);
+  if ($('#cfAuthPaths')) $('#cfAuthPaths').textContent = '已授权目录：/vol1/1000/network、/vol1/1000/docker/logs';
+  V('cfRet', '30'); V('cfMax', '8192');
+  if ($('#stDbInfo')) $('#stDbInfo').textContent = '4.2 GB · 248,614 条 · 丢弃 0';
+  C('cfFnSys', false); V('cfFnSysPath', '');
+  if ($('#fnSysHint')) $('#fnSysHint').textContent = '自动同步已关闭 · 库文件可读 · 累计导入 1,284 条';
+  if ($('#fnSysStatus')) $('#fnSysStatus').innerHTML = '库路径：<code>/usr/trim/var/eventlogger_service/logger_data.db3</code><br>同步系统事件（登录审计、应用启停/崩溃、UPS/温度告警、文件操作等），设备来源显示为 <code>fnOS</code>；含登录审计信息，默认关闭，仅在可信环境按需开启。';
+  C('cfArchEnable', true); V('cfArchMB', '6144'); V('cfArchDays', '30'); V('cfArchDir', '/vol1/1000/logs-archive');
+  if ($('#archHint')) $('#archHint').textContent = '/vol1/1000/logs-archive · 主库 4.2 GB';
+  renderDemoArchives();
+  C('cfAIEnable', true);
+  if ($('#aiStatusHint')) $('#aiStatusHint').textContent = '模型：deepseek-flash';
+  const prov = $('#cfAIProvider');
+  if (prov) {
+    prov.innerHTML = '<optgroup label="国内厂商"><option value="deepseek">DeepSeek（深度求索）</option><option value="bailian">阿里云百炼 / 通义千问（DashScope）</option><option value="zhipu">智谱 GLM（BigModel）</option><option value="moonshot">月之暗面 Kimi</option></optgroup><optgroup label="海外 / 聚合"><option value="openai">OpenAI</option><option value="openrouter">OpenRouter（聚合）</option></optgroup><optgroup label="本地 / 自建"><option value="ollama">本机 Ollama</option><option value="lmstudio">LM Studio（本机）</option></optgroup><optgroup label="自定义"><option value="custom">自定义（在右侧填接口地址）</option></optgroup>';
+    prov.value = 'deepseek';
+  }
+  V('cfAIBase', 'https://api.deepseek.com'); const base = $('#cfAIBase'); if (base) base.readOnly = true;
+  V('cfAIKey', ''); if ($('#cfAIKey')) $('#cfAIKey').placeholder = '已设置（sk-••••••••••••a1b2）留空=不修改';
+  if ($('#cfAIModelPick')) { $('#cfAIModelPick').innerHTML = '<option value="">— 选择模型（共 1 个）—</option><option value="deepseek-flash">deepseek-flash</option>'; $('#cfAIModelPick').value = 'deepseek-flash'; $('#cfAIModelPick').disabled = false; }
+  V('cfAIModel', 'deepseek-flash'); V('cfAITimeout', '300');
+  if ($('#aiModelsMsg')) $('#aiModelsMsg').textContent = '已获取 1 个模型（https://api.deepseek.com/v1/models），从下拉框选择即可；不在列表里的可手填';
+  C('cfAIAutoAlert', true); C('cfRepEnable', true); C('cfRepAI', true); V('cfRepHour', '8');
+  V('cfRepDevice', '核心路由、监控 NVR');
+  C('cfWebDirect', true);
+  V('cfUser', 'admin'); V('cfPass', ''); if ($('#cfPass')) $('#cfPass').placeholder = '已设置：留空表示不修改';
+  if ($('#cfPassHint')) $('#cfPassHint').textContent = '直连端口（如 http://NAS:8622/app/fnlogs/）的管理、日志查询/导出接口必须用上面的用户名与密码登录（HTTP Basic）；通过飞牛桌面统一网关访问不需要。';
+  V('cfPushInterval', '5');
+  V('cfSMTPHost', 'smtp.qq.com'); V('cfSMTPPort', '465'); V('cfSMTPUser', 'fnlogs@example.com'); V('cfSMTPPass', ''); if ($('#cfSMTPPass')) $('#cfSMTPPass').placeholder = '已设置：留空表示不修改'; V('cfSMTPFrom', 'fnlogs@example.com');
+  renderDemoIngest();
+}
+(function bindDemoSettings() {
+  if (!$('#cfSave')) return;
+  fillDemoSettings();
+  $('#cfSave').onclick = () => toast('演示环境：设置不会真正保存');
+  $('#cfReload').onclick = () => { fillDemoSettings(); toast('已重新填入示例值（演示）'); };
+  $('#ingTabs').onclick = ev => {
+    const b = ev.target.closest('button[data-tab]'); if (!b) return;
+    $$('#ingTabs button').forEach(x => x.classList.toggle('on', x === b));
+    demoIngTab = b.dataset.tab; renderDemoIngest();
+  };
+  $('#cfWebDirect').onchange = () => toast($('#cfWebDirect').checked ? '已开启直连网址访问（演示）' : '已关闭直连网址访问，仅保留统一网关入口（演示）');
+  $('#cfIPv6').onchange = () => toast($('#cfIPv6').checked ? '已允许 IPv6 监听（演示）' : '已关闭 IPv6 监听（演示）');
+  $('#cfAIEnable').onchange = () => toast($('#cfAIEnable').checked ? 'AI 总开关已开启（演示）' : 'AI 总开关已关闭（演示）');
+  $('#aiTestBtn').onclick = () => { const m = $('#aiTestMsg'); if (m) m.textContent = '连接成功（模拟 42 ms），模型回复：OK'; toast('AI 模型连接成功（演示）'); };
+  $('#aiModelsBtn').onclick = () => toast('演示环境：已获取模型列表');
+  $('#cfTokenNew').onclick = () => { const f = $('#cfToken'); if (f) { f.value = 'fnl_demo_9f3c2b71e4a8d650'; f.readOnly = false; } renderDemoIngest(); toast('已生成新 Token（仅演示，刷新后还原）'); };
+  $('#cfPassClear').onclick = () => toast('演示环境：随机密码不显示，请直接填写新密码');
+  $('#mntPrune').onclick = () => toast('已按保留策略清理 0 条（演示）');
+  $('#mntVacuum').onclick = () => toast('数据库已压缩，回收 0 MB（演示）');
+  $('#mntClear').onclick = () => toast('演示环境：不会清空演示数据');
+  $('#fnSysSyncBtn').onclick = () => { const m = $('#fnSysMsg'); if (m) m.textContent = '本次新增 0 条（演示）'; toast('没有新的系统日志（演示）'); };
+  $('#archRun').onclick = () => toast('演示环境：未生成新归档');
+  $('#archReload').onclick = () => toast('归档列表已刷新（演示）');
+  $('#archList').onclick = ev => {
+    if (ev.target.closest('[data-demo-arch-all]')) { openDemoArchiveModal(); return; }
+    const b = ev.target.closest('[data-demo-arch]'); if (!b) return;
+    toast(b.dataset.demoArch === 'view' ? '演示环境：归档内容查看暂未开放' : b.dataset.demoArch === 'dl' ? '演示环境：下载已模拟' : '演示环境：不会删除归档');
+  };
+  $('#cfAIProvider').onchange = () => {
+    const map = { deepseek: ['https://api.deepseek.com', 'deepseek-flash', '如 deepseek-flash / deepseek-chat'], bailian: ['https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus', '如 qwen-plus / qwen3-max'], zhipu: ['https://open.bigmodel.cn/api/paas/v4', 'glm-4-flash', '如 glm-4-plus / glm-4-flash'], openai: ['https://api.openai.com/v1', 'gpt-4o-mini', '如 gpt-4o-mini'], ollama: ['http://127.0.0.1:11434', 'qwen2.5:7b', '如 qwen2.5:7b'], custom: ['', '', '如 qwen2.5:7b / deepseek-chat / gpt-4o-mini'] };
+    const p = map[$('#cfAIProvider').value] || map.custom;
+    $('#cfAIBase').value = p[0]; $('#cfAIBase').readOnly = !!p[0] && $('#cfAIProvider').value !== 'custom';
+    $('#cfAIModel').value = p[1]; $('#cfAIModel').placeholder = p[2];
+    toast('已切换服务商（演示）');
+  };
+  // 报告设备范围单框（演示：点击展开静态列表）
+  const bindCombo = (id, options, onChange) => {
+    const wrap = $('#' + id); if (!wrap) return;
+    const input = wrap.querySelector('.combo-input'), list = wrap.querySelector('.combo-list');
+    let sel = [];
+    list.innerHTML = options.map(o => `<div class="combo-opt${o.empty ? ' empty' : ''}" data-val="${esc(o.value)}"><i class="combo-ck"></i><span>${esc(o.label)}</span></div>`).join('') + '<div class="combo-tip">可多选，点空白处收起（演示）</div>';
+    const sync = () => {
+      sel = options.filter(o => sel.includes(o.value));
+      if (sel.some(o => o.empty)) sel = sel.filter(o => o.empty);
+      const labels = sel.map(o => o.label);
+      input.value = labels.join('、'); input.placeholder = wrap.dataset.placeholder || '';
+      list.querySelectorAll('.combo-opt').forEach(el => el.classList.toggle('on', sel.some(o => o.value === el.dataset.val)));
+      if (onChange) onChange(labels);
+    };
+    const toggle = () => { $$('.combo.open').forEach(x => { if (x !== wrap) x.classList.remove('open'); }); wrap.classList.toggle('open'); };
+    input.onclick = toggle; wrap.querySelector('.combo-btn').onclick = ev => { ev.preventDefault(); toggle(); };
+    list.onmousedown = ev => {
+      ev.preventDefault();
+      const it = ev.target.closest('[data-val]'); if (!it) return;
+      const ov = options.find(o => o.value === it.dataset.val); if (!ov) return;
+      if (ov.empty) sel = [ov.value];
+      else { sel = sel.filter(v => v !== ''); if (sel.includes(ov.value)) sel = sel.filter(v => v !== ov.value); else sel.push(ov.value); if (!sel.length) sel = ['']; }
+      sync();
+    };
+    document.addEventListener('click', ev => { if (!wrap.contains(ev.target)) wrap.classList.remove('open'); });
+    sel = ['']; sync();
+  };
+  bindCombo('repDeviceCombo', [
+    { value: 'core', label: '核心路由（router-core）' }, { value: 'nvr', label: '监控 NVR（nvr-01）' },
+    { value: 'fnos', label: 'fnOS 主机（fnOS）' }, { value: 'ap', label: '客厅 AP（ap-living）' }
+  ]);
+  bindCombo('repScopeCombo', [
+    { value: '', label: '全部设备（不限制）', empty: true }, { value: 'core', label: '核心路由（router-core）' },
+    { value: 'nvr', label: '监控 NVR（nvr-01）' }, { value: 'fnos', label: 'fnOS 主机（fnOS）' }
+  ], labels => { /* 仅演示联动 */ });
+  // 预选「仅分析哪些设备」：核心路由 + 监控 NVR
+  const sc = $('#repScopeCombo'); if (sc) {
+    const opts = sc.querySelectorAll('.combo-opt');
+    // 模拟多选状态
+    const pick = ['core', 'nvr'];
+    let sel = [];
+    const input = sc.querySelector('.combo-input');
+    const all = [{ value: '', label: '全部设备（不限制）', empty: true }, { value: 'core', label: '核心路由（router-core）' }, { value: 'nvr', label: '监控 NVR（nvr-01）' }, { value: 'fnos', label: 'fnOS 主机（fnOS）' }];
+    sel = pick.slice();
+    input.value = all.filter(o => sel.includes(o.value)).map(o => o.label).join('、');
+    opts.forEach(el => el.classList.toggle('on', sel.includes(el.dataset.val)));
+  }
+})();
+
+/* ---------- init ---------- */
+fillDeviceSelects();
+setTheme(document.documentElement.dataset.theme || 'dark');
+renderDevices();
+renderRules();
+renderReports();
+const initHash = (location.hash || '').replace('#', '');
+go(TITLES[initHash] ? initHash : 'overview');
+setTimeout(() => toast('界面 Demo 已就绪 · 数据均为虚构'), 600);
+</script>
+</body>
+</html>

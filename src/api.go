@@ -1115,11 +1115,16 @@ func (a *App) handleReports(w http.ResponseWriter, r *http.Request) {
 // handleReportAction 生成 / 删除报告
 func (a *App) handleReportAction(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Action string `json:"action"`
-		Kind   string `json:"kind"`
-		Dev    string `json:"dev"`
-		ID     int64  `json:"id"`
-		Limit  int    `json:"limit"`
+		Action  string   `json:"action"`
+		Kind    string   `json:"kind"`
+		Dev     string   `json:"dev"`
+		ID      int64    `json:"id"`
+		Limit   int      `json:"limit"`
+		Days    int      `json:"days"`
+		From    int64    `json:"from"`
+		To      int64    `json:"to"`
+		WithAI  *bool    `json:"with_ai"`
+		Include []string `json:"include"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		fail(w, 400, "参数错误："+err.Error())
@@ -1127,7 +1132,9 @@ func (a *App) handleReportAction(w http.ResponseWriter, r *http.Request) {
 	}
 	switch body.Action {
 	case "generate":
-		if body.Kind == "device" {
+		cfg := getCfg()
+		switch body.Kind {
+		case "device":
 			dev := strings.TrimSpace(body.Dev)
 			if dev == "" {
 				fail(w, 400, "请先选择设备")
@@ -1147,19 +1154,57 @@ func (a *App) handleReportAction(w http.ResponseWriter, r *http.Request) {
 				fail(w, 400, "设备不存在，请从下拉列表选择已有设备")
 				return
 			}
-			rep, err := GenerateDeviceReport(a.store, DevRef{Host: h, IP: ip}, 7)
+			days := body.Days
+			if days <= 0 || days > 90 {
+				days = 7
+			}
+			rep, err := GenerateDeviceReport(a.store, DevRef{Host: h, IP: ip}, days)
 			if err != nil {
 				fail(w, 500, "生成失败："+err.Error())
 				return
 			}
 			writeJSON(w, map[string]any{"ok": true, "report": rep})
 			return
+		case "alert":
+			rep, err := AnalyzeRecentAlerts(a.store, 15)
+			if err != nil && rep == nil {
+				fail(w, 400, err.Error())
+				return
+			}
+			out := map[string]any{"ok": true, "report": rep}
+			if err != nil {
+				out["warning"] = err.Error()
+			}
+			writeJSON(w, out)
+			return
 		}
 		kind := body.Kind
-		if kind != "weekly" {
+		if kind != "weekly" && kind != "custom" {
 			kind = "daily"
 		}
-		rep, err := GenerateReportNow(a.store, kind)
+		// 前端可传自定义时间范围（毫秒，[from, to)）；不传则按日报=昨天 / 周报=近 7 天
+		from, to := body.From, body.To
+		if from > 0 && to > from {
+			if to-from > int64(366*24*time.Hour/time.Millisecond) {
+				fail(w, 400, "时间范围过大（最多 366 天）")
+				return
+			}
+		} else {
+			from, to = 0, 0
+		}
+		if from == 0 {
+			today := dayStart(time.Now())
+			if kind == "weekly" {
+				from, to = today.AddDate(0, 0, -7).UnixMilli(), today.UnixMilli()
+			} else {
+				from, to = today.AddDate(0, 0, -1).UnixMilli(), today.UnixMilli()
+			}
+		}
+		withAI := cfg.ReportAI
+		if body.WithAI != nil {
+			withAI = *body.WithAI
+		}
+		rep, err := GenerateReportWith(a.store, kind, from, to, withAI, body.Include)
 		if err != nil {
 			fail(w, 500, "生成失败："+err.Error())
 			return
