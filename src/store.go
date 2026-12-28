@@ -398,6 +398,9 @@ func (s *Store) migrate() error {
 	if err := s.ensureColumn("devices", "mac", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("devices", "icon", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if err := s.ensureColumn("alerts", "advice", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
@@ -1253,11 +1256,12 @@ type Device struct {
 	Alias    string   `json:"alias"`
 	Note     string   `json:"note"`
 	Muted    bool     `json:"muted"`
+	Icon     string   `json:"icon"` // ''=自动；'builtin:<id>'；或 data:image/... 上传图标
 	IPs      []string `json:"ips,omitempty"` // 这台设备用过的 IP（含当前）
 }
 
 func (s *Store) Devices() ([]Device, error) {
-	rows, err := s.db.Query(`SELECT host, ip, mac, first_ts, last_ts, n, alias, note, muted FROM devices ORDER BY last_ts DESC`)
+	rows, err := s.db.Query(`SELECT host, ip, mac, first_ts, last_ts, n, alias, note, muted, icon FROM devices ORDER BY last_ts DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1266,7 +1270,7 @@ func (s *Store) Devices() ([]Device, error) {
 	for rows.Next() {
 		var d Device
 		var muted int
-		if err := rows.Scan(&d.Host, &d.IP, &d.MAC, &d.First, &d.Last, &d.N, &d.Alias, &d.Note, &muted); err != nil {
+		if err := rows.Scan(&d.Host, &d.IP, &d.MAC, &d.First, &d.Last, &d.N, &d.Alias, &d.Note, &muted, &d.Icon); err != nil {
 			return nil, err
 		}
 		d.Muted = muted != 0
@@ -1347,12 +1351,21 @@ func (s *Store) ResolveDeviceKey(key string) (host, ip string, ok bool) {
 	return "", "", false
 }
 
-func (s *Store) UpdateDevice(host, ip, alias, note string, muted bool) (int64, error) {
+// UpdateDevice 更新设备信息；icon 为 nil 表示保持原图标不变（如静音开关只改 muted）。
+func (s *Store) UpdateDevice(host, ip, alias, note string, icon *string, muted bool) (int64, error) {
 	m := 0
 	if muted {
 		m = 1
 	}
-	res, err := s.db.Exec(`UPDATE devices SET alias=?, note=?, muted=? WHERE host=? AND ip=?`, alias, note, m, host, ip)
+	var res interface {
+		RowsAffected() (int64, error)
+	}
+	var err error
+	if icon != nil {
+		res, err = s.db.Exec(`UPDATE devices SET alias=?, note=?, icon=?, muted=? WHERE host=? AND ip=?`, alias, note, *icon, m, host, ip)
+	} else {
+		res, err = s.db.Exec(`UPDATE devices SET alias=?, note=?, muted=? WHERE host=? AND ip=?`, alias, note, m, host, ip)
+	}
 	if err != nil {
 		return 0, err
 	}

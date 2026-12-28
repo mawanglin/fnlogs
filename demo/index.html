@@ -968,6 +968,29 @@ input[type="date"] { background: var(--card-2); border: 1px solid var(--line); b
 [data-theme="light"] input[type="date"] { color-scheme: light; }
 @media (max-width: 820px) { .rg-sec-grid { grid-template-columns: minmax(0, 1fr); } }
 
+
+/* ---------- 修复：下拉展开被后续卡片遮挡 / 最近异常长文本撑破卡片 ---------- */
+.settings-grid .card:has(.combo.open),
+.settings-grid .card.combo-open-host,
+.card.combo-open-host { position: relative; z-index: 70; }
+.combo.open { z-index: 5; }
+.alert-mini-row > div { min-width: 0; }
+.alert-mini-row b,
+.alert-mini-row p { max-width: 100%; }
+
+
+/* ---------- 级别分布仪表：进入动画（与正式版一致） ---------- */
+.donut-box.anim { animation: donutPop .74s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes donutPop { from { opacity: 0; transform: scale(.82) rotate(-16deg); } to { opacity: 1; transform: none; } }
+#sevLegend.anim .legend-row { animation: legendIn .46s cubic-bezier(.2, .7, .2, 1) both; }
+#sevLegend.anim .legend-row:nth-child(1) { animation-delay: .10s; }
+#sevLegend.anim .legend-row:nth-child(2) { animation-delay: .17s; }
+#sevLegend.anim .legend-row:nth-child(3) { animation-delay: .24s; }
+#sevLegend.anim .legend-row:nth-child(4) { animation-delay: .31s; }
+#sevLegend.anim .legend-row:nth-child(5) { animation-delay: .38s; }
+@keyframes legendIn { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .donut-box.anim, #sevLegend.anim .legend-row { animation-duration: .001ms !important; } }
+
 </style>
 </head>
 <body>
@@ -1754,7 +1777,7 @@ function renderOverview() {
   $('#statTotal').innerHTML = `${fmtInt(d.total)}<small>条</small>`;
   $('#trendSub').textContent = d.sub;
   renderTrend(d);
-  renderDonut();
+  renderDonut(true);
   renderDeviceRank();
   renderAlertMini();
 }
@@ -1810,7 +1833,7 @@ function renderTrend(d) {
     <path class="trend-line" d="${main.d}"/>
     <g class="trend-dots">${dots}</g>`;
 }
-function renderDonut() {
+function renderDonut(animate) {
   const items = [
     { s: 3, color: 'var(--danger)', label: '错误', n: 12930 },
     { s: 4, color: 'var(--warn)', label: '警告', n: 24860 },
@@ -1822,18 +1845,41 @@ function renderDonut() {
   const C = 2 * Math.PI * 58;
   let off = 0;
   const svg = $('#donutSvg');
-  svg.innerHTML = `<circle cx="74" cy="74" r="58" fill="none" stroke="var(--line)" stroke-width="15" opacity=".55"/>` + items.map(it => {
+  const targets = [];
+  svg.innerHTML = `<circle cx="74" cy="74" r="58" fill="none" stroke="var(--line)" stroke-width="15" opacity=".55"/>` + items.map((it, idx) => {
     const frac = it.n / total;
     const len = Math.max(0, frac * C - 4);
-    const seg = `<circle class="donut-seg" cx="74" cy="74" r="58" stroke="${it.color}" stroke-dasharray="${len.toFixed(1)} ${C.toFixed(1)}" stroke-dashoffset="${(-off).toFixed(1)}"/>`;
+    targets[idx] = len;
+    const seg = `<circle class="donut-seg" data-seg="${idx}" cx="74" cy="74" r="58" stroke="${it.color}" stroke-dasharray="${animate ? '0 ' + C.toFixed(1) : len.toFixed(1) + ' ' + C.toFixed(1)}" stroke-dashoffset="${(-off).toFixed(1)}"${animate ? ` style="transition-delay:${idx * 90}ms"` : ''}/>`;
     off += frac * C;
     return seg;
   }).join('');
-  $('#donutTotal').textContent = (total / 1000).toFixed(1) + 'K';
-  $('#sevLegend').innerHTML = items.map(it => `
+  const legend = $('#sevLegend');
+  legend.innerHTML = items.map(it => `
     <div class="legend-row"><i class="dot" style="background:${it.color}"></i>${it.label}
       <b>${fmtInt(it.n)}</b><small>${(it.n / total * 100).toFixed(1)}%</small></div>`).join('');
+  const box = svg.closest('.donut-box');
+  const centerEl = $('#donutTotal');
+  if (animate) {
+    if (box) { box.classList.remove('anim'); void box.offsetWidth; box.classList.add('anim'); }
+    legend.classList.remove('anim'); void legend.offsetWidth; legend.classList.add('anim');
+    const segs = svg.querySelectorAll('.donut-seg');
+    const apply = () => segs.forEach(el => { const i = Number(el.dataset.seg); el.setAttribute('stroke-dasharray', `${targets[i].toFixed(1)} ${C.toFixed(1)}`); });
+    requestAnimationFrame(() => requestAnimationFrame(apply));
+    const t0 = performance.now(), dur = 900;
+    const step = now => {
+      const p = Math.max(0, Math.min(1, (now - t0) / dur)), e = 1 - Math.pow(1 - p, 3);
+      centerEl.textContent = ((total * Math.max(0, e)) / 1000).toFixed(1) + 'K';
+      if (p < 1) requestAnimationFrame(step); else centerEl.textContent = (total / 1000).toFixed(1) + 'K';
+    };
+    requestAnimationFrame(step);
+  } else {
+    if (box) box.classList.remove('anim');
+    legend.classList.remove('anim');
+    centerEl.textContent = (total / 1000).toFixed(1) + 'K';
+  }
 }
+
 function renderDeviceRank() {
   const top = [...DEVICES].sort((a, b) => b.n - a.n).slice(0, 5);
   const max = top[0].n;
@@ -2790,7 +2836,11 @@ function fillDemoSettings() {
       list.querySelectorAll('.combo-opt').forEach(el => el.classList.toggle('on', sel.some(o => o.value === el.dataset.val)));
       if (onChange) onChange(labels);
     };
-    const toggle = () => { $$('.combo.open').forEach(x => { if (x !== wrap) x.classList.remove('open'); }); wrap.classList.toggle('open'); };
+    const toggle = () => {
+      $$('.combo.open').forEach(x => { if (x !== wrap) { x.classList.remove('open'); const h = x.closest('.card'); if (h) h.classList.remove('combo-open-host'); } });
+      wrap.classList.toggle('open');
+      const host = wrap.closest('.card'); if (host) host.classList.toggle('combo-open-host', wrap.classList.contains('open'));
+    };
     input.onclick = toggle; wrap.querySelector('.combo-btn').onclick = ev => { ev.preventDefault(); toggle(); };
     list.onmousedown = ev => {
       ev.preventDefault();
@@ -2800,7 +2850,7 @@ function fillDemoSettings() {
       else { sel = sel.filter(v => v !== ''); if (sel.includes(ov.value)) sel = sel.filter(v => v !== ov.value); else sel.push(ov.value); if (!sel.length) sel = ['']; }
       sync();
     };
-    document.addEventListener('click', ev => { if (!wrap.contains(ev.target)) wrap.classList.remove('open'); });
+    document.addEventListener('click', ev => { if (!wrap.contains(ev.target)) { wrap.classList.remove('open'); const h = wrap.closest('.card'); if (h) h.classList.remove('combo-open-host'); } });
     sel = ['']; sync();
   };
   bindCombo('repDeviceCombo', [

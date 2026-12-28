@@ -665,6 +665,30 @@ func (a *App) handleTail(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// validDeviceIcon：'' 自动；builtin:<id> 内置；data:image/... 上传（限制体积，避免把大图塞进数据库）。
+func validDeviceIcon(s string) bool {
+	if s == "" {
+		return true
+	}
+	if strings.HasPrefix(s, "builtin:") {
+		id := strings.TrimPrefix(s, "builtin:")
+		if len(id) == 0 || len(id) > 24 {
+			return false
+		}
+		for _, c := range id {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+				return false
+			}
+		}
+		return true
+	}
+	if strings.HasPrefix(s, "data:image/png;base64,") || strings.HasPrefix(s, "data:image/jpeg;base64,") ||
+		strings.HasPrefix(s, "data:image/webp;base64,") || strings.HasPrefix(s, "data:image/gif;base64,") {
+		return len(s) <= 280000
+	}
+	return false
+}
+
 func (a *App) handleDevices(w http.ResponseWriter, r *http.Request) {
 	devs, err := a.store.Devices()
 	if err != nil {
@@ -676,12 +700,13 @@ func (a *App) handleDevices(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Key   string `json:"key"`
-		Host  string `json:"host"`
-		IP    string `json:"ip"`
-		Alias string `json:"alias"`
-		Note  string `json:"note"`
-		Muted bool   `json:"muted"`
+		Key   string  `json:"key"`
+		Host  string  `json:"host"`
+		IP    string  `json:"ip"`
+		Alias string  `json:"alias"`
+		Note  string  `json:"note"`
+		Icon  *string `json:"icon"` // nil = 不修改图标；'' = 恢复自动；builtin:<id> 或 data:image/...
+		Muted bool    `json:"muted"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		fail(w, 400, "参数错误")
@@ -700,7 +725,11 @@ func (a *App) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "缺少设备标识")
 		return
 	}
-	n, err := a.store.UpdateDevice(host, ip, body.Alias, body.Note, body.Muted)
+	if body.Icon != nil && !validDeviceIcon(*body.Icon) {
+		fail(w, 400, "图标格式不支持（可选内置图标或 ≤ 200KB 的 PNG/JPG/WebP 图片）")
+		return
+	}
+	n, err := a.store.UpdateDevice(host, ip, body.Alias, body.Note, body.Icon, body.Muted)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return

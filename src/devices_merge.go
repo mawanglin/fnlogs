@@ -174,13 +174,13 @@ func isPrivateIP(ipStr string) bool {
 type devRow struct {
 	host, ip, mac       string
 	first, last, n      int64
-	alias, note         string
+	alias, note, icon   string
 	muted               bool
 }
 
 // loadDevRows 读出全部设备行
 func (s *Store) loadDevRows() []devRow {
-	rows, err := s.db.Query(`SELECT host, ip, mac, first_ts, last_ts, n, alias, note, muted
+	rows, err := s.db.Query(`SELECT host, ip, mac, first_ts, last_ts, n, alias, note, muted, icon
 		FROM devices ORDER BY last_ts DESC`)
 	if err != nil {
 		return nil
@@ -190,7 +190,7 @@ func (s *Store) loadDevRows() []devRow {
 	for rows.Next() {
 		var r devRow
 		var m int
-		if err := rows.Scan(&r.host, &r.ip, &r.mac, &r.first, &r.last, &r.n, &r.alias, &r.note, &m); err != nil {
+		if err := rows.Scan(&r.host, &r.ip, &r.mac, &r.first, &r.last, &r.n, &r.alias, &r.note, &m, &r.icon); err != nil {
 			continue
 		}
 		r.muted = m != 0
@@ -303,6 +303,9 @@ func (s *Store) mergeDevices(group []devRow) {
 		if keep.note == "" {
 			keep.note = r.note
 		}
+		if keep.icon == "" {
+			keep.icon = r.icon
+		}
 		keep.muted = keep.muted || r.muted
 		s.recordIPHistory(r.host, r.ip, r.mac, r.first, r.last, r.n)
 		if r.host != keep.host {
@@ -312,8 +315,8 @@ func (s *Store) mergeDevices(group []devRow) {
 		}
 		_, _ = s.db.Exec(`DELETE FROM devices WHERE host=? AND ip=?`, r.host, r.ip)
 	}
-	_, _ = s.db.Exec(`UPDATE devices SET first_ts=?, last_ts=?, n=?, alias=?, note=?, muted=? WHERE host=? AND ip=?`,
-		first, last, total, keep.alias, keep.note, boolInt(keep.muted), keep.host, keep.ip)
+	_, _ = s.db.Exec(`UPDATE devices SET first_ts=?, last_ts=?, n=?, alias=?, note=?, muted=?, icon=? WHERE host=? AND ip=?`,
+		first, last, total, keep.alias, keep.note, boolInt(keep.muted), keep.icon, keep.host, keep.ip)
 	log.Printf("设备归并：%s 的 %d 条同名记录合并为 %s（合计 %d 条）", keep.host, len(group), keep.ip, total)
 }
 
@@ -336,10 +339,14 @@ func (s *Store) rebindDevice(oldRow, newRow devRow) {
 	if note == "" {
 		note = oldRow.note
 	}
+	icon := newRow.icon
+	if icon == "" {
+		icon = oldRow.icon
+	}
 	muted := newRow.muted || oldRow.muted
 	s.recordIPHistory(oldRow.host, oldRow.ip, oldRow.mac, oldRow.first, oldRow.last, oldRow.n)
-	_, _ = s.db.Exec(`UPDATE devices SET first_ts=?, last_ts=?, n=?, alias=?, note=?, muted=? WHERE host=? AND ip=?`,
-		first, last, total, alias, note, boolInt(muted), newRow.host, newRow.ip)
+	_, _ = s.db.Exec(`UPDATE devices SET first_ts=?, last_ts=?, n=?, alias=?, note=?, muted=?, icon=? WHERE host=? AND ip=?`,
+		first, last, total, alias, note, boolInt(muted), icon, newRow.host, newRow.ip)
 	_, _ = s.db.Exec(`DELETE FROM devices WHERE host=? AND ip=?`, oldRow.host, oldRow.ip)
 	log.Printf("设备换 IP：%s 从 %s 归并到 %s（合计 %d 条）", oldRow.host, oldRow.ip, newRow.ip, total)
 }

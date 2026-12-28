@@ -250,7 +250,7 @@ function renderTrend(buckets) {
     <g class="trend-dots">${dots}</g>`;
 }
 
-function renderDonut(severity) {
+function renderDonut(severity, animate) {
   const svg = $('#donutSvg');
   if (!svg) return;
   const s = severity || {};
@@ -266,20 +266,53 @@ function renderDonut(severity) {
   const C = 2 * Math.PI * 58;
   let off = 0;
   let arcs = '';
+  const targets = {};
   if (total > 0) {
+    let k = 0;
     for (const it of items) {
       if (!it.n) continue;
       const frac = it.n / total;
       const len = Math.max(0.5, frac * C - (frac >= 0.999 ? 0 : 3));
-      arcs += `<circle class="donut-seg" cx="74" cy="74" r="58" stroke="${it.color}" stroke-dasharray="${len.toFixed(1)} ${C.toFixed(1)}" stroke-dashoffset="${(-off).toFixed(1)}"/>`;
+      const idx = k++;
+      targets[idx] = len;
+      const dash = animate ? `0 ${C.toFixed(1)}` : `${len.toFixed(1)} ${C.toFixed(1)}`;
+      arcs += `<circle class="donut-seg" data-seg="${idx}" cx="74" cy="74" r="58" stroke="${it.color}" stroke-dasharray="${dash}" stroke-dashoffset="${(-off).toFixed(1)}"${animate ? ` style="transition-delay:${idx * 90}ms"` : ''}/>`;
       off += frac * C;
     }
   }
   svg.innerHTML = `<circle cx="74" cy="74" r="58" fill="none" stroke="var(--line)" stroke-width="15" opacity=".55"/>` + arcs;
-  $('#donutTotal').textContent = total ? fmtCompact(total) : '—';
-  $('#sevLegend').innerHTML = items.map(it => `
+  const legend = $('#sevLegend');
+  legend.innerHTML = items.map(it => `
     <div class="legend-row"><i class="dot" style="background:${it.color}"></i>${it.label}
       <b>${fmtInt(it.n)}</b><small>${total ? (it.n / total * 100).toFixed(1) + '%' : '0%'}</small></div>`).join('');
+  const box = svg.closest('.donut-box');
+  const centerEl = $('#donutTotal');
+  if (animate) {
+    // 仪表进入动画：容器弹入 + 扇段依次画出 + 图例滑入 + 中心总数从 0 滚动到实际值
+    if (box) { box.classList.remove('anim'); void box.offsetWidth; box.classList.add('anim'); }
+    legend.classList.remove('anim'); void legend.offsetWidth; legend.classList.add('anim');
+    const segs = svg.querySelectorAll('.donut-seg');
+    const apply = () => segs.forEach(el => {
+      const idx = el.dataset.seg;
+      if (targets[idx] != null) el.setAttribute('stroke-dasharray', `${targets[idx].toFixed(1)} ${C.toFixed(1)}`);
+    });
+    requestAnimationFrame(() => requestAnimationFrame(apply));
+    if (total > 0) {
+      const t0 = performance.now(), dur = 900;
+      const step = now => {
+        const p = Math.max(0, Math.min(1, (now - t0) / dur));
+        const e = 1 - Math.pow(1 - p, 3);
+        centerEl.textContent = fmtCompact(Math.max(0, Math.round(total * e)));
+        if (p < 1) requestAnimationFrame(step); else centerEl.textContent = fmtCompact(total);
+      };
+      centerEl.textContent = fmtCompact(0);
+      requestAnimationFrame(step);
+    } else centerEl.textContent = '—';
+  } else {
+    if (box) box.classList.remove('anim');
+    legend.classList.remove('anim');
+    centerEl.textContent = total ? fmtCompact(total) : '—';
+  }
 }
 
 function shortHost(h) {
@@ -347,7 +380,7 @@ async function loadOverview(first) {
 
     $('#trendSub').textContent = '按小时聚合 · 近 24 小时';
     renderTrend(o.buckets || []);
-    renderDonut(o.severity || {});
+    renderDonut(o.severity || {}, !!first);
     renderDeviceRank(o.top_hosts || []);
     renderAlertMini(o.recent || []);
     if (first) refreshDeviceOptions();
@@ -448,8 +481,14 @@ function initCombo(id, onChange) {
       if (wrap.classList.contains('open')) return;
       Object.values(combos).forEach(o => { if (o && o !== c) o.close(); });
       wrap.classList.add('open');
+      const host = wrap.closest('.card');
+      if (host) host.classList.add('combo-open-host');
     },
-    close() { wrap.classList.remove('open'); },
+    close() {
+      wrap.classList.remove('open');
+      const host = wrap.closest('.card');
+      if (host) host.classList.remove('combo-open-host');
+    },
     toggle() { wrap.classList.contains('open') ? c.close() : c.open(); },
   };
   input.readOnly = true;
@@ -730,14 +769,78 @@ async function doSearch(reset) {
 
 /* ---------------- 设备 ---------------- */
 
-const DEV_ICONS = [
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="10" width="18" height="7" rx="2"/><path d="M7 10V7M17 10V7M7 17v3M17 17v3" stroke-linecap="round"/><circle cx="7.5" cy="13.5" r=".8" fill="currentColor"/><circle cx="11" cy="13.5" r=".8" fill="currentColor"/></svg>',
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3.5 9a12 12 0 0 1 17 0M6.5 12.2a7.5 7.5 0 0 1 11 0M9.5 15.3a3.4 3.4 0 0 1 5 0" stroke-linecap="round"/><circle cx="12" cy="18.4" r="1.1" fill="currentColor"/></svg>',
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="7" width="19" height="10" rx="2"/><path d="M7 10v4M11 10v4M15 10v4M19 10v4" stroke-linecap="round"/></svg>',
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h4" stroke-linecap="round"/><circle cx="16.5" cy="15.5" r="1" fill="currentColor"/></svg>',
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="11" rx="2"/><path d="M8 20h8M12 15v5M7 9l2.2 2.4L11.5 8l2.3 3 2.2-2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8h11a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4z" stroke-linejoin="round"/><path d="m17 11 4-2v6l-4-2M7 16v3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="12" r="1.8"/></svg>',
+const DEV_ICON_DEFS = [
+  { id: 'router', name: '路由器', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="10" width="18" height="7" rx="2"/><path d="M7 10V7M17 10V7M7 17v3M17 17v3" stroke-linecap="round"/><circle cx="7.5" cy="13.5" r=".8" fill="currentColor"/><circle cx="11" cy="13.5" r=".8" fill="currentColor"/></svg>' },
+  { id: 'wifi', name: '无线 AP', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3.5 9a12 12 0 0 1 17 0M6.5 12.2a7.5 7.5 0 0 1 11 0M9.5 15.3a3.4 3.4 0 0 1 5 0" stroke-linecap="round"/><circle cx="12" cy="18.4" r="1.1" fill="currentColor"/></svg>' },
+  { id: 'switch', name: '交换机', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="7" width="19" height="10" rx="2"/><path d="M7 10v4M11 10v4M15 10v4M19 10v4" stroke-linecap="round"/></svg>' },
+  { id: 'nas', name: 'NAS', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h4" stroke-linecap="round"/><circle cx="16.5" cy="15.5" r="1" fill="currentColor"/></svg>' },
+  { id: 'nvr', name: 'NVR', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="11" rx="2"/><path d="M8 20h8M12 15v5M7 9l2.2 2.4L11.5 8l2.3 3 2.2-2" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
+  { id: 'camera', name: '摄像头', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8h11a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4z" stroke-linejoin="round"/><path d="m17 11 4-2v6l-4-2M7 16v3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="12" r="1.8"/></svg>' },
+  { id: 'server', name: '服务器', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3.5" width="18" height="7" rx="2"/><rect x="3" y="13.5" width="18" height="7" rx="2"/><circle cx="7" cy="7" r=".9" fill="currentColor"/><circle cx="7" cy="17" r=".9" fill="currentColor"/><path d="M11 7h6M11 17h6" stroke-linecap="round"/></svg>' },
+  { id: 'printer', name: '打印机', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 9V3.5h12V9" stroke-linejoin="round"/><rect x="3" y="9" width="18" height="8.5" rx="2"/><path d="M7 14h10v6H7z" stroke-linejoin="round"/><circle cx="17.4" cy="11.8" r=".8" fill="currentColor"/></svg>' },
+  { id: 'pc', name: '电脑', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4" stroke-linecap="round"/></svg>' },
+  { id: 'phone', name: '手机', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 18.3h3" stroke-linecap="round"/></svg>' },
+  { id: 'iot', name: '智能家居', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3.5 10.5 12 3.5l8.5 7" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.5 9.5V20h13V9.5" stroke-linejoin="round"/><path d="M10 20v-5.5h4V20" stroke-linejoin="round"/></svg>' },
+  { id: 'shield', name: '安全设备', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 4.5 6v5.5c0 4.4 3.1 7.7 7.5 9.5 4.4-1.8 7.5-5.1 7.5-9.5V6L12 3Z" stroke-linejoin="round"/><path d="m9 12 2.2 2.2L15.2 10" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
 ];
+const DEV_ICON_SVG = Object.fromEntries(DEV_ICON_DEFS.map(d => [d.id, d.svg]));
+const DEV_ICONS = DEV_ICON_DEFS.map(d => d.svg); // 未指定图标时按顺序轮换
+function guessDeviceIcon(d) {
+  const t = `${(d && d.alias) || ''} ${(d && d.host) || ''}`.toLowerCase();
+  if (/print|打印机|打印/.test(t)) return 'printer';
+  if (/cam|摄像|监控头|门铃|doorbell/.test(t)) return 'camera';
+  if (/nvr|录像|硬盘录像/.test(t)) return 'nvr';
+  if (/nas|fnos|存储|群晖|威联通/.test(t)) return 'nas';
+  if (/\bap\b|\bap-|wifi|wi-fi|wlan|无线|路由.*(ap|wifi)|mesh|repeater|中继/.test(t)) return 'wifi';
+  if (/switch|\bsw\b|\bsw-|交换/.test(t)) return 'switch';
+  if (/router|\brt\b|\brt-|网关|gateway|\bgw\b|光猫|modem/.test(t)) return 'router';
+  if (/phone|手机|ipad|平板/.test(t)) return 'phone';
+  if (/server|服务器|主机|ubuntu|debian|linux|esxi|pve/.test(t)) return 'server';
+  if (/iot|智能|传感器|插座|温湿度|homeassistant|ha\b/.test(t)) return 'iot';
+  return '';
+}
+function deviceIconHtml(d, idx) {
+  const ic = String((d && d.icon) || '');
+  if (ic.startsWith('data:image/')) return `<img src="${esc(ic)}" alt="">`;
+  if (ic.startsWith('builtin:')) {
+    const svg = DEV_ICON_SVG[ic.slice(8)];
+    if (svg) return svg;
+  }
+  const guess = guessDeviceIcon(d);
+  if (guess && DEV_ICON_SVG[guess]) return DEV_ICON_SVG[guess];
+  return DEV_ICONS[idx % DEV_ICONS.length];
+}
+function resizeIconFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !/^image\//.test(file.type || '')) { reject(new Error('请选择图片文件（PNG / JPG / WebP）')); return; }
+    if (file.size > 8 * 1024 * 1024) { reject(new Error('图片过大，请选择 8MB 以内的图片')); return; }
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        const S = 96;
+        const cv = document.createElement('canvas');
+        cv.width = S; cv.height = S;
+        const ctx = cv.getContext('2d');
+        const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        const side = Math.min(w, h);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, S, S);
+        let out = cv.toDataURL('image/png');
+        if (out.length > 150000) out = cv.toDataURL('image/jpeg', 0.86);
+        URL.revokeObjectURL(url);
+        if (out.length > 260000) reject(new Error('图片压缩后仍然过大，请换一张更小的图片'));
+        else resolve(out);
+      } catch (e) {
+        URL.revokeObjectURL(url);
+        reject(e);
+      }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('无法解析这张图片')); };
+    img.src = url;
+  });
+}
 const DEV_PALETTE = [
   ['var(--accent)', 'var(--accent-soft)', 'rgba(91,157,255,.17)'],
   ['var(--accent-2)', 'var(--teal-soft)', 'rgba(45,212,191,.16)'],
@@ -773,7 +876,7 @@ function renderDevices() {
   }
   grid.innerHTML = list.map((d, i) => {
     const pal = DEV_PALETTE[i % DEV_PALETTE.length];
-    const ico = DEV_ICONS[i % DEV_ICONS.length];
+    const ico = deviceIconHtml(d, i);
     const spark = DEV_SPARKS[i % DEV_SPARKS.length];
     const recent = d.last_ts && now - d.last_ts < 5 * 60 * 1000;
     const tone = d.muted ? 'off' : recent ? 'ok' : 'warn';
@@ -782,7 +885,7 @@ function renderDevices() {
     return `<div class="card hover device-card" style="--dev-c:${pal[0]};--dev-soft:${pal[1]};--dev-glow:${pal[2]}">
       <i class="glow"></i>
       <div class="device-top">
-        <span class="device-icon">${ico}</span>
+        <button type="button" class="device-icon" data-act="alias" data-key="${esc(key)}" title="点击更换图标 / 编辑设备">${ico}</button>
         <div class="device-name"><b>${esc(d.alias || d.host || d.ip)}${d.muted ? '<span class="muted-tag">静音</span>' : ''}</b><span>${esc(d.host || '')}${d.ip ? ' · ' + esc(d.ip) : ''}</span></div>
         <span class="device-status"><i class="dot ${tone}"></i>${statusText}</span>
       </div>
@@ -797,7 +900,7 @@ function renderDevices() {
         <button class="btn sm" data-act="ai" data-key="${esc(key)}" type="button">✦ 问 AI</button>
       </div>
       <div class="device-actions">
-        <button class="btn" data-act="alias" data-key="${esc(key)}" type="button">别名</button>
+        <button class="btn" data-act="alias" data-key="${esc(key)}" type="button">编辑</button>
         <button class="btn" data-act="download" data-key="${esc(key)}" type="button">下载</button>
         <button class="btn" data-act="mute" data-key="${esc(key)}" type="button">${d.muted ? '取消静音' : '静音'}</button>
         <button class="btn del" data-act="del" data-key="${esc(key)}" type="button">删除</button>
@@ -814,6 +917,92 @@ async function loadDevices() {
     renderDevices();
     refreshDeviceOptions();
   } catch (e) { toast('加载设备失败：' + e.message, true); }
+}
+
+function openDeviceEdit(dev) {
+  let selected = String(dev.icon || '');
+  const key = dev.key || dev.host;
+  $('#modal').className = 'modal';
+  $('#modal').innerHTML = `
+    <h3>编辑设备</h3>
+    <div class="sub">${esc(dev.host || '')}${dev.ip ? ' · ' + esc(dev.ip) : ''} · 修改别名、备注与设备图标</div>
+    <div class="form-rows">
+      <div class="row2">
+        <label class="fld"><span>别名（留空则显示主机名）</span><input type="text" id="dvAlias" value="${esc(dev.alias || '')}" placeholder="例如：路由器 / 车库摄像头" autocomplete="off"></label>
+        <label class="fld"><span>备注</span><input type="text" id="dvNote" value="${esc(dev.note || '')}" placeholder="可选" autocomplete="off"></label>
+      </div>
+      <div class="fld"><span>设备图标（内置图标，或上传一张自己的图片；仅保存在本机数据库）</span>
+        <div class="icon-picker" id="dvIcons">
+          <button type="button" class="icon-opt icon-auto" data-ic="" title="自动：按设备顺序轮换默认图标"><span class="icon-prev">A</span><small>自动</small></button>
+          ${DEV_ICON_DEFS.map(it => `<button type="button" class="icon-opt" data-ic="builtin:${it.id}" title="${esc(it.name)}"><span class="icon-prev">${it.svg}</span><small>${esc(it.name)}</small></button>`).join('')}
+          <label class="icon-opt icon-upload" title="上传图片作为图标（自动裁成正方形并压缩）">
+            <input type="file" id="dvIconFile" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none">
+            <span class="icon-prev" id="dvIconUpPrev">＋</span><small>上传图片</small>
+          </label>
+        </div>
+        <div class="icon-pick-hint" id="dvIconHint"></div>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn ghost" id="dvCancel" type="button">取消</button>
+      <button class="btn" id="dvSave" type="button">保存</button>
+    </div>`;
+  showMaskEl($('#mask'));
+  const iconsBox = $('#dvIcons');
+  const up = iconsBox.querySelector('.icon-upload');
+  const syncSel = () => {
+    const isUpload = selected.startsWith('data:image/');
+    iconsBox.querySelectorAll('.icon-opt[data-ic]').forEach(el => el.classList.toggle('on', !isUpload && el.dataset.ic === selected));
+    up.classList.toggle('on', isUpload);
+    const prev = $('#dvIconUpPrev');
+    if (isUpload) prev.innerHTML = `<img src="${esc(selected)}" alt="">`; else prev.textContent = '＋';
+    const hint = $('#dvIconHint');
+    if (isUpload) hint.textContent = '已选择上传的图片作为图标（保存后生效）';
+    else if (selected.startsWith('builtin:')) {
+      const d = DEV_ICON_DEFS.find(x => 'builtin:' + x.id === selected);
+      hint.textContent = '已选择内置图标：' + (d ? d.name : selected.slice(8));
+    } else hint.textContent = '自动：未指定图标时按设备顺序轮换默认图标';
+  };
+  syncSel();
+  iconsBox.addEventListener('click', ev => {
+    const b = ev.target.closest('.icon-opt[data-ic]');
+    if (!b) return;
+    selected = b.dataset.ic || '';
+    syncSel();
+  });
+  $('#dvIconFile').onchange = async ev => {
+    const f = ev.target.files && ev.target.files[0];
+    if (!f) return;
+    try {
+      selected = await resizeIconFile(f);
+      syncSel();
+      toast('图片已处理为 96×96 图标，保存后生效');
+    } catch (err) {
+      toast(err.message || '图片处理失败', true);
+    }
+    ev.target.value = '';
+  };
+  $('#dvCancel').onclick = closeModal;
+  $('#dvSave').onclick = async () => {
+    const btn = $('#dvSave');
+    btn.disabled = true; btn.textContent = '保存中…';
+    try {
+      await api('devices', {
+        key: key,
+        alias: $('#dvAlias').value.trim(),
+        note: $('#dvNote').value.trim(),
+        muted: !!dev.muted,
+        icon: selected,
+      });
+      closeModal();
+      toast('设备已保存');
+      loadDevices();
+      refreshDeviceOptions();
+    } catch (e) {
+      toast('保存失败：' + e.message, true);
+      btn.disabled = false; btn.textContent = '保存';
+    }
+  };
 }
 
 async function onDeviceAction(ev) {
@@ -842,21 +1031,7 @@ async function onDeviceAction(ev) {
       splitDefault: false,
     });
   } else if (act === 'alias') {
-    const r = await uiDialog({
-      title: '设备信息',
-      sub: `${dev.host || ''}${dev.ip ? ' · ' + dev.ip : ''}`,
-      fields: [
-        { id: 'alias', label: '别名（留空则显示主机名）', value: dev.alias || '', placeholder: '例如：路由器 / 车库摄像头' },
-        { id: 'note', label: '备注', value: dev.note || '', placeholder: '可选' },
-      ],
-      okText: '保存',
-    });
-    if (!r) return;
-    try {
-      await api('devices', { key: dev.key, alias: r.alias.trim(), note: r.note.trim(), muted: !!dev.muted });
-      toast('已保存');
-      loadDevices();
-    } catch (e) { toast('保存失败：' + e.message, true); }
+    openDeviceEdit(dev);
   } else if (act === 'mute') {
     try {
       await api('devices', { key: dev.key, alias: dev.alias || '', note: dev.note || '', muted: !dev.muted });
