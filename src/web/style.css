@@ -1015,3 +1015,23 @@ button.device-icon:hover { box-shadow: 0 0 0 2px color-mix(in srgb, var(--dev-c,
 @media (prefers-reduced-motion: reduce) {
   .donut-box.anim, #sevLegend.anim .legend-row { animation-duration: .001ms !important; }
 }
+
+/* ---------- 概览趋势：悬停指示线与数值提示 ---------- */
+.trend-wrap { position: relative; }
+.trend-hover { opacity: 0; transition: opacity .12s ease; pointer-events: none; }
+.trend-hover.on { opacity: 1; }
+.trend-hover line { stroke: var(--accent); stroke-width: 1.2; stroke-dasharray: 4 4; opacity: .65; }
+.trend-hover circle { fill: var(--bg-elev); stroke: var(--accent-2); stroke-width: 2.4; filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent-2) 60%, transparent)); }
+.trend-tip {
+  position: absolute; left: 0; top: 0; transform: translate(-50%, -100%); pointer-events: none;
+  display: flex; align-items: baseline; gap: 4px; white-space: nowrap; z-index: 6;
+  padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--card-solid) 94%, transparent); backdrop-filter: blur(8px);
+  box-shadow: var(--shadow); font-size: 11px; color: var(--dim);
+  opacity: 0; transition: opacity .12s ease, left .08s linear, top .08s linear;
+}
+.trend-tip.on { opacity: 1; }
+.trend-tip b { font-size: 14px; font-weight: 700; color: var(--txt); font-family: var(--mono); letter-spacing: -.2px; }
+.trend-tip span { font-size: 10.5px; color: var(--dim); }
+.trend-tip em { font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--dim-2); margin-left: 3px; }
+@media (prefers-reduced-motion: reduce) { .trend-tip, .trend-hover { transition: none; } }

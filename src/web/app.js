@@ -199,12 +199,15 @@ function greeting() {
   return '晚上好';
 }
 
+let trendGeom = null;
 function renderTrend(buckets) {
   const svg = $('#trendSvg');
   if (!svg) return;
+  const tip = $('#trendTip');
+  if (tip) tip.classList.remove('on');
   const W = 720, H = 230, padL = 42, padR = 16, padT = 16, padB = 28;
   const n = (buckets || []).length;
-  if (!n) { svg.innerHTML = ''; return; }
+  if (!n) { svg.innerHTML = ''; trendGeom = null; return; }
   const vals = buckets.map(b => Number(b.n) || 0);
   const maxV = Math.max(1, ...vals) * 1.18;
   const pts = vals.map((v, i) => ({
@@ -234,6 +237,7 @@ function renderTrend(buckets) {
   });
   const area = `${d} L${(W - padR).toFixed(1)} ${H - padB} L${padL} ${H - padB} Z`;
   const dots = pts.map(p => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3"/>`).join('');
+  trendGeom = { buckets, pts, W, H, padT, padB };
   svg.innerHTML = `
     <defs>
       <linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1">
@@ -247,7 +251,56 @@ function renderTrend(buckets) {
     <g class="trend-axis">${axis}</g>
     <path class="trend-area" d="${area}" fill="url(#trendFill)"/>
     <path class="trend-line" d="${d}"/>
-    <g class="trend-dots">${dots}</g>`;
+    <g class="trend-dots">${dots}</g>
+    <g class="trend-hover" id="trendHover">
+      <line id="trendHoverLine" x1="0" x2="0" y1="${padT}" y2="${H - padB}"/>
+      <circle id="trendHoverDot" cx="0" cy="0" r="4.5"/>
+    </g>`;
+}
+
+// 概览趋势卡片：鼠标悬停在卡片上时按 x 坐标显示对应小时的 y 值（条数）
+function onTrendHover(ev) {
+  const g = trendGeom;
+  const svg = $('#trendSvg'), tip = $('#trendTip');
+  if (!g || !svg || !g.pts.length || !tip) return;
+  const r = svg.getBoundingClientRect();
+  if (!r.width) return;
+  const vx = ((ev.clientX - r.left) / r.width) * g.W;
+  let idx = 0, best = Infinity;
+  for (let i = 0; i < g.pts.length; i++) {
+    const d = Math.abs(g.pts[i].x - vx);
+    if (d < best) { best = d; idx = i; }
+  }
+  const p = g.pts[idx];
+  const b = g.buckets[idx];
+  const wrap = tip.parentElement;
+  const wr = wrap.getBoundingClientRect();
+  const px = r.left - wr.left + (p.x / g.W) * r.width;
+  const py = r.top - wr.top + (p.y / g.H) * r.height;
+  const hg = $('#trendHover');
+  if (hg) {
+    const ln = $('#trendHoverLine'), dot = $('#trendHoverDot');
+    if (ln) { ln.setAttribute('x1', p.x.toFixed(1)); ln.setAttribute('x2', p.x.toFixed(1)); }
+    if (dot) { dot.setAttribute('cx', p.x.toFixed(1)); dot.setAttribute('cy', p.y.toFixed(1)); }
+    hg.classList.add('on');
+  }
+  const dt = new Date(b.t);
+  const isLast = idx === g.pts.length - 1;
+  const timeLabel = `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:00`;
+  tip.innerHTML = `<b>${fmtInt(b.n)}</b><span>条</span><em>${timeLabel}${isLast ? ' · 当前小时' : ''}</em>`;
+  tip.classList.add('on');
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  const left = Math.min(Math.max(px, tw / 2 + 4), wr.width - tw / 2 - 4);
+  let top = py - 12;
+  if (top - th < 2) top = py + th + 18;
+  tip.style.left = left.toFixed(1) + 'px';
+  tip.style.top = top.toFixed(1) + 'px';
+}
+function hideTrendHover() {
+  const tip = $('#trendTip');
+  if (tip) tip.classList.remove('on');
+  const hg = $('#trendHover');
+  if (hg) hg.classList.remove('on');
 }
 
 function renderDonut(severity, animate) {
@@ -2714,6 +2767,13 @@ function bindEvents() {
   // 概览
   $$('[data-ai-open]').forEach(b => b.onclick = () => openAIChat({}));
   if ($('#ovGoRules')) $('#ovGoRules').onclick = () => showView('rules');
+
+  // 概览趋势卡片悬停
+  const trendCardEl = document.querySelector('.trend-card');
+  if (trendCardEl) {
+    trendCardEl.addEventListener('pointermove', onTrendHover);
+    trendCardEl.addEventListener('pointerleave', hideTrendHover);
+  }
 
   // 实时
   $('#liveApply') && ($('#liveApply').onclick = startLive);

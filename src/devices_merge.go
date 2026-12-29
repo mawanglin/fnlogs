@@ -73,7 +73,10 @@ func (s *Store) refreshMACs() map[string]string {
 		if mac == "" {
 			continue
 		}
-		_, _ = s.db.Exec(`UPDATE devices SET mac=? WHERE ip=? AND (mac='' OR mac<>?)`, mac, ip, mac)
+		// 只给「还没有 MAC」的记录补上；已有不同 MAC 的行绝不覆盖：
+		// 同一 IP 可能被 DHCP 分给了另一台设备，覆盖会破坏旧设备（别名/备注）的身份，
+		// 导致它换 IP 后无法按 MAC 归并回来。
+		_, _ = s.db.Exec(`UPDATE devices SET mac=? WHERE ip=? AND mac=''`, mac, ip)
 		_, _ = s.db.Exec(`UPDATE device_ips SET mac=? WHERE ip=? AND mac=''`, mac, ip)
 	}
 	return neigh
@@ -203,7 +206,38 @@ func (s *Store) loadDevRows() []devRow {
 //  1. 同一个 IP、不同主机名 → 同一台（设备自己换了 hostname）
 //  2. 同一个 MAC、不同主机名/不同 IP → 同一台（DHCP 换 IP），但排除默认网关 MAC
 //  3. 同主机名、活跃区间不相交且间隔够长、两个 IP 不同时在线 → 换 IP
+// reconcileDeviceMACs 用 device_ips 里记录过的历史 MAC 修正 devices.mac：
+// 旧版本 refreshMACs 会在 IP 被别的设备占用后把 mac 覆盖掉（例如路由器换 IP、旧 IP 分给智能灯），
+// 这里把它改回这台设备（同 host + 同 ip）原本的 MAC，之后第 2 轮就能按 MAC 把换 IP 的记录合并回来。
+func (s *Store) reconcileDeviceMACs() {
+	type row struct{ host, ip, mac string }
+	rows, err := s.db.Query(`SELECT host, ip, mac FROM devices`)
+	if err != nil {
+		return
+	}
+	var list []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.host, &r.ip, &r.mac); err == nil && r.host != "" && r.ip != "" {
+			list = append(list, r)
+		}
+	}
+	rows.Close()
+	for _, r := range list {
+		var hist string
+		if err := s.db.QueryRow(`SELECT mac FROM device_ips WHERE host=? AND ip=? AND mac<>'' LIMIT 1`, r.host, r.ip).Scan(&hist); err != nil || hist == "" {
+			continue
+		}
+		if r.mac != hist {
+			if _, err := s.db.Exec(`UPDATE devices SET mac=? WHERE host=? AND ip=?`, hist, r.host, r.ip); err == nil {
+				log.Printf("设备 MAC 修正：%s@%s %q → %q（以历史记录为准）", r.host, r.ip, r.mac, hist)
+			}
+		}
+	}
+}
+
 func (s *Store) consolidateDevices(neigh map[string]string) {
+	s.reconcileDeviceMACs()
 	cfg := getCfg()
 	if !cfg.AutoMerge {
 		return
