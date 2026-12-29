@@ -209,16 +209,21 @@ function renderTrend(buckets) {
   const n = (buckets || []).length;
   if (!n) { svg.innerHTML = ''; trendGeom = null; return; }
   const vals = buckets.map(b => Number(b.n) || 0);
-  const maxV = Math.max(1, ...vals) * 1.18;
-  const pts = vals.map((v, i) => ({
-    x: padL + (n > 1 ? i / (n - 1) : 0) * (W - padL - padR),
-    y: padT + (1 - v / maxV) * (H - padT - padB),
-  }));
-  let d = `M${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-  for (let i = 1; i < n; i++) {
-    const p = pts[i - 1], c = pts[i], midX = (p.x + c.x) / 2;
-    d += ` C${midX.toFixed(1)} ${p.y.toFixed(1)}, ${midX.toFixed(1)} ${c.y.toFixed(1)}, ${c.x.toFixed(1)} ${c.y.toFixed(1)}`;
-  }
+  const evals = buckets.map(b => Number(b.err) || 0);
+  const alive = (a) => a.map((v, i) => ({ x: padL + (n > 1 ? i / (n - 1) : 0) * (W - padL - padR), y: padT + (1 - v / maxV) * (H - padT - padB) }));
+  const maxV = Math.max(1, ...vals, ...evals) * 1.18;
+  const pts = alive(vals);
+  const epts = alive(evals);
+  const smooth = (ps) => {
+    let d = `M${ps[0].x.toFixed(1)} ${ps[0].y.toFixed(1)}`;
+    for (let i = 1; i < ps.length; i++) {
+      const p = ps[i - 1], c = ps[i], midX = (p.x + c.x) / 2;
+      d += ` C${midX.toFixed(1)} ${p.y.toFixed(1)}, ${midX.toFixed(1)} ${c.y.toFixed(1)}, ${c.x.toFixed(1)} ${c.y.toFixed(1)}`;
+    }
+    return d;
+  };
+  const d = smooth(pts);
+  const de = smooth(epts);
   let grid = '', axis = '';
   const rows = 4;
   for (let i = 0; i <= rows; i++) {
@@ -235,13 +240,19 @@ function renderTrend(buckets) {
     const anchor = i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle';
     axis += `<text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="${anchor}">${lab}</text>`;
   });
-  const area = `${d} L${(W - padR).toFixed(1)} ${H - padB} L${padL} ${H - padB} Z`;
+  const base = (H - padB).toFixed(1), right = (W - padR).toFixed(1), left = padL.toFixed(1);
+  const area = `${d} L${right} ${base} L${left} ${base} Z`;
+  const areaErr = `${de} L${right} ${base} L${left} ${base} Z`;
   const dots = pts.map(p => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3"/>`).join('');
-  trendGeom = { buckets, pts, W, H, padT, padB };
+  const errTotal = evals.reduce((a, b) => a + b, 0);
+  trendGeom = { buckets, pts, epts, W, H, padT, padB, hasErr: errTotal > 0 };
   svg.innerHTML = `
     <defs>
       <linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0" stop-color="rgba(91,157,255,.32)"/><stop offset="1" stop-color="rgba(91,157,255,0)"/>
+      </linearGradient>
+      <linearGradient id="errFill" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="rgba(45,212,191,.22)"/><stop offset="1" stop-color="rgba(45,212,191,0)"/>
       </linearGradient>
       <linearGradient id="trendStroke" x1="0" y1="0" x2="1" y2="0">
         <stop offset="0" stop-color="#5b9dff"/><stop offset="1" stop-color="#2dd4bf"/>
@@ -249,16 +260,19 @@ function renderTrend(buckets) {
     </defs>
     <g class="trend-grid">${grid}</g>
     <g class="trend-axis">${axis}</g>
+    ${errTotal > 0 ? `<path class="trend-area" d="${areaErr}" fill="url(#errFill)"/>
+    <path class="trend-line trend-line-err" d="${de}"/>` : ''}
     <path class="trend-area" d="${area}" fill="url(#trendFill)"/>
     <path class="trend-line" d="${d}"/>
     <g class="trend-dots">${dots}</g>
     <g class="trend-hover" id="trendHover">
       <line id="trendHoverLine" x1="0" x2="0" y1="${padT}" y2="${H - padB}"/>
+      <circle id="trendHoverErr" cx="0" cy="0" r="3.6"/>
       <circle id="trendHoverDot" cx="0" cy="0" r="4.5"/>
     </g>`;
 }
 
-// 概览趋势卡片：鼠标悬停在卡片上时按 x 坐标显示对应小时的 y 值（条数）
+// 概览趋势卡片：鼠标悬停在卡片上时按 x 坐标显示对应小时的 y 值（入库量 + 异常日志）
 function onTrendHover(ev) {
   const g = trendGeom;
   const svg = $('#trendSvg'), tip = $('#trendTip');
@@ -272,6 +286,7 @@ function onTrendHover(ev) {
     if (d < best) { best = d; idx = i; }
   }
   const p = g.pts[idx];
+  const pe = g.epts[idx];
   const b = g.buckets[idx];
   const wrap = tip.parentElement;
   const wr = wrap.getBoundingClientRect();
@@ -279,20 +294,26 @@ function onTrendHover(ev) {
   const py = r.top - wr.top + (p.y / g.H) * r.height;
   const hg = $('#trendHover');
   if (hg) {
-    const ln = $('#trendHoverLine'), dot = $('#trendHoverDot');
+    const ln = $('#trendHoverLine'), dot = $('#trendHoverDot'), edot = $('#trendHoverErr');
     if (ln) { ln.setAttribute('x1', p.x.toFixed(1)); ln.setAttribute('x2', p.x.toFixed(1)); }
     if (dot) { dot.setAttribute('cx', p.x.toFixed(1)); dot.setAttribute('cy', p.y.toFixed(1)); }
+    if (edot) {
+      if (g.hasErr) { edot.setAttribute('cx', pe.x.toFixed(1)); edot.setAttribute('cy', pe.y.toFixed(1)); edot.style.display = ''; }
+      else edot.style.display = 'none';
+    }
     hg.classList.add('on');
   }
   const dt = new Date(b.t);
   const isLast = idx === g.pts.length - 1;
   const timeLabel = `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:00`;
-  tip.innerHTML = `<b>${fmtInt(b.n)}</b><span>条</span><em>${timeLabel}${isLast ? ' · 当前小时' : ''}</em>`;
+  tip.innerHTML = `<span class="tip-row"><i style="background:var(--accent)"></i><b>${fmtInt(b.n)}</b><span>条</span></span>` +
+    `<span class="tip-row err"><i style="background:var(--accent-2)"></i><b>${fmtInt(b.err || 0)}</b><span>异常</span></span>` +
+    `<em>${timeLabel}${isLast ? ' · 当前小时' : ''}</em>`;
   tip.classList.add('on');
   const tw = tip.offsetWidth, th = tip.offsetHeight;
   const left = Math.min(Math.max(px, tw / 2 + 4), wr.width - tw / 2 - 4);
-  let top = py - 12;
-  if (top - th < 2) top = py + th + 18;
+  let top = Math.min(py, pe.y) - 12;
+  if (top - th < 2) top = Math.max(py, pe.y) + th + 18;
   tip.style.left = left.toFixed(1) + 'px';
   tip.style.top = top.toFixed(1) + 'px';
 }
@@ -302,7 +323,6 @@ function hideTrendHover() {
   const hg = $('#trendHover');
   if (hg) hg.classList.remove('on');
 }
-
 function renderDonut(severity, animate) {
   const svg = $('#donutSvg');
   if (!svg) return;

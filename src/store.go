@@ -1086,8 +1086,9 @@ func (s *Store) QueryRange(f Filter) (int64, int64) {
 // ---------- 统计 ----------
 
 type Bucket struct {
-	T int64 `json:"t"`
-	N int64 `json:"n"`
+	T   int64 `json:"t"`
+	N   int64 `json:"n"`
+	Err int64 `json:"err"` // 该小时内 warning 及以上（severity<=4）的异常日志条数
 }
 
 type HostCount struct {
@@ -1149,10 +1150,21 @@ func (s *Store) Overview() (*Overview, error) {
 		byHour[b] = n
 	}
 	rows.Close()
+	// 逐小时异常条数（warning 及以上，severity<=4），用于趋势图的第二条曲线
+	errByHour := map[int64]int64{}
+	if erows, eerr := s.db.Query(`SELECT bucket, SUM(n) FROM hourly WHERE bucket>=? AND severity<=4 GROUP BY bucket`, dayAgo-3600000); eerr == nil {
+		for erows.Next() {
+			var b, n int64
+			if erows.Scan(&b, &n) == nil {
+				errByHour[b] = n
+			}
+		}
+		erows.Close()
+	}
 	hourStart := time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), 0, 0, 0, now.Location()).Add(-23 * time.Hour)
 	for i := 0; i < 24; i++ {
 		t := hourStart.Add(time.Duration(i) * time.Hour)
-		o.Buckets = append(o.Buckets, Bucket{T: t.UnixMilli(), N: byHour[t.UnixMilli()]})
+		o.Buckets = append(o.Buckets, Bucket{T: t.UnixMilli(), N: byHour[t.UnixMilli()], Err: errByHour[t.UnixMilli()]})
 	}
 
 	// 级别分布（24h）

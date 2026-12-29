@@ -1035,3 +1035,13 @@ button.device-icon:hover { box-shadow: 0 0 0 2px color-mix(in srgb, var(--dev-c,
 .trend-tip span { font-size: 10.5px; color: var(--dim); }
 .trend-tip em { font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--dim-2); margin-left: 3px; }
 @media (prefers-reduced-motion: reduce) { .trend-tip, .trend-hover { transition: none; } }
+
+/* 趋势图：异常日志（warning+）第二条曲线与悬停提示增强 */
+.trend-line-err { stroke: var(--accent-2); stroke-width: 1.8; opacity: .9; stroke-dasharray: 0; animation: none; }
+.trend-hover circle#trendHoverErr { stroke: var(--accent-2); }
+.trend-tip { gap: 8px; }
+.trend-tip .tip-row { display: inline-flex; align-items: baseline; gap: 4px; }
+.trend-tip .tip-row i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 1px; }
+.trend-tip .tip-row.err b { color: var(--accent-2); }
+.trend-tip em { margin-left: 2px; padding-left: 7px; border-left: 1px solid var(--line); }
+.trend-legend { flex-wrap: wrap; row-gap: 4px; }
