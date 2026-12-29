@@ -60,11 +60,13 @@ func facName(v int) string {
 // 解析失败时不会丢数据：整段原文进 Msg，时间取接收时间，来源取 peer IP。
 func ParseSyslog(raw []byte, now time.Time) Entry {
 	e := Entry{TS: now, Facility: 1, Severity: 6, Proto: "syslog"}
-	s := strings.TrimRight(string(raw), "\r\n\x00")
+	// 统一转成 UTF-8：合法 UTF-8 原样保留；GBK / GB18030 中文日志自动转码，避免乱码
+	txt := decodeText(raw)
+	s := strings.TrimRight(txt, "\r\n\x00")
 	s = strings.TrimPrefix(s, "\ufeff")
 	if s == "" {
 		e.Msg = ""
-		e.Raw = string(raw)
+		e.Raw = txt
 		return e
 	}
 
@@ -83,7 +85,7 @@ func ParseSyslog(raw []byte, now time.Time) Entry {
 	if len(s) > 2 && s[0] >= '1' && s[0] <= '9' && s[1] == ' ' {
 		if ts, host, app, msg, ok := parse5424(s[2:], now); ok {
 			e.TS, e.Host, e.App, e.Msg = ts, host, app, msg
-			e.Raw = string(raw)
+			e.Raw = txt
 			return e
 		}
 	}
@@ -92,13 +94,13 @@ func ParseSyslog(raw []byte, now time.Time) Entry {
 	if len(s) >= 16 && s[3] == ' ' {
 		if ts, host, app, msg, ok := parse3164(s, now); ok {
 			e.TS, e.Host, e.App, e.Msg = ts, host, app, msg
-			e.Raw = string(raw)
+			e.Raw = txt
 			return e
 		}
 	}
 
 	e.Msg = s
-	e.Raw = string(raw)
+	e.Raw = txt
 	if !utf8.ValidString(e.Msg) {
 		e.Msg = strings.ToValidUTF8(e.Msg, "\uFFFD")
 	}

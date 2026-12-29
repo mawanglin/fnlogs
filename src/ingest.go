@@ -303,6 +303,9 @@ func (in *Ingestor) HandleHTTPIngest(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	ip := clientIP(r)
 
+	// 请求体统一转 UTF-8（GBK 设备直接用 curl --data-binary 发原始字节也能正确入库）
+	body = []byte(decodeText(body))
+
 	// 1) 纯文本 / GET：一行一条
 	ctype := r.Header.Get("Content-Type")
 	if r.Method == http.MethodGet || !strings.Contains(ctype, "json") {
@@ -510,7 +513,8 @@ func (in *Ingestor) tailFile(path string, offsets *map[string]int64, cfg Config)
 	for {
 		line, err := r.ReadBytes('\n')
 		if len(line) > 0 && err == nil {
-			if trimmed := strings.TrimRight(string(line), "\r\n"); trimmed != "" {
+			// 文件可能是 GBK 编码（Windows / 国产设备导出），统一转成 UTF-8 再入库
+			if trimmed := decodeText(bytes.TrimRight(line, "\r\n")); trimmed != "" {
 				in.emitFileLine(trimmed, path, cfg)
 			}
 			consumed += int64(len(line))

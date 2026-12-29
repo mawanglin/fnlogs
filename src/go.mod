@@ -2,7 +2,10 @@ module fnlogs
 
 go 1.23
 
-require modernc.org/sqlite v1.34.5
+require (
+	golang.org/x/text v0.14.0
+	modernc.org/sqlite v1.34.5
+)
 
 require (
 	github.com/dustin/go-humanize v1.0.1 // indirect
