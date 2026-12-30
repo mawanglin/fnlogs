@@ -2165,7 +2165,10 @@ function openFolderPicker(opt) {
     if (mode === 'tail') {
       $('#fpPickGlob').disabled = !curPath;
     } else {
-      $('#fpPickDir').disabled = !curPath || !curWritable;
+      const btn = $('#fpPickDir');
+      btn.disabled = !curPath || !curWritable;
+      const isFnlogs = /(?:^|\/)fnlogs$/i.test(curPath.replace(/\/+$/, ''));
+      btn.textContent = (!curPath || isFnlogs) ? '选择此文件夹' : '选择此文件夹（自动建 fnlogs）';
     }
   };
 
@@ -2236,7 +2239,9 @@ function openFolderPicker(opt) {
   if ($('#fpPickDir')) {
     $('#fpPickDir').onclick = () => {
       if (!curPath || !curWritable) return;
-      if (opt.onPick) opt.onPick(curPath);
+      const clean = curPath.replace(/\/+$/, '');
+      const target = /(?:^|\/)fnlogs$/i.test(clean) ? clean : (clean + '/fnlogs');
+      if (opt.onPick) opt.onPick(target);
       closeModal();
     };
   }

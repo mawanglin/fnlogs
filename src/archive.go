@@ -48,28 +48,50 @@ type ArchiveResult struct {
 	Format  string  `json:"format"`
 }
 
+// resolveFnlogsSubdir 保证归档落在所选共享文件夹的 fnlogs 子目录中：
+// 用户只需选择上级共享文件夹（如 /vol1/1000/Data），自动落到 /vol1/1000/Data/fnlogs；
+// 若所选目录本身已名为 fnlogs（含应用自带共享文件夹 fnlogs），则直接使用，不重复嵌套 fnlogs/fnlogs。
+func resolveFnlogsSubdir(dir string) string {
+	d := filepath.Clean(strings.TrimSpace(dir))
+	if d == "" || d == "." || d == string(os.PathSeparator) {
+		return d
+	}
+	if strings.EqualFold(filepath.Base(d), "fnlogs") {
+		return d
+	}
+	return filepath.Join(d, "fnlogs")
+}
+
 func ArchiveDir(cfg Config) string {
-	if strings.TrimSpace(cfg.ArchiveDir) != "" {
-		return filepath.Clean(cfg.ArchiveDir)
+	if raw := strings.TrimSpace(cfg.ArchiveDir); raw != "" {
+		d := filepath.Clean(raw)
+		// 若用户直接填了飞牛授权的根目录（上级共享文件夹），自动使用其下的 fnlogs 子目录
+		realD := resolveSymlinksBestEffort(d)
+		for _, root := range authorizedPaths() {
+			if realD == resolveSymlinksBestEffort(root) {
+				return resolveFnlogsSubdir(d)
+			}
+		}
+		return d
 	}
 	switch strings.TrimSpace(cfg.ArchiveMode) {
 	case "authorized":
 		for _, p := range authorizedPaths() {
-			cand := filepath.Join(p, "fnlogs-archive")
+			cand := resolveFnlogsSubdir(p)
 			if err := os.MkdirAll(cand, 0o750); err == nil && isDirWritable(cand) {
 				return cand
 			}
 		}
 		// 授权目录不可用时依次回退应用共享文件夹 → 应用私有数据目录
 		for _, p := range sharePaths() {
-			cand := filepath.Join(p, "archive")
+			cand := resolveFnlogsSubdir(p)
 			if err := os.MkdirAll(cand, 0o750); err == nil && isDirWritable(cand) {
 				return cand
 			}
 		}
 	case "share":
 		for _, p := range sharePaths() {
-			cand := filepath.Join(p, "archive")
+			cand := resolveFnlogsSubdir(p)
 			if err := os.MkdirAll(cand, 0o750); err == nil && isDirWritable(cand) {
 				return cand
 			}

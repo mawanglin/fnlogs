@@ -448,9 +448,9 @@
                   <label class="fld"><span>条件一：主库大于（MB）</span><input type="number" id="cfArchMB" min="0" placeholder="0 表示不启用"></label>
                   <label class="fld"><span>条件二：日志早于（天）</span><input type="number" id="cfArchDays" min="0" placeholder="0 表示不启用"></label>
                 </div>
-                <label class="fld"><span>归档保存位置（留空按向导模式自动存放，或点击选择飞牛共享文件夹）</span>
+                <label class="fld"><span>归档保存位置（只需选择上级共享文件夹，保存后会自动在其下创建 fnlogs 文件夹）</span>
                   <div style="display:flex;gap:8px;flex-wrap:wrap">
-                    <input type="text" id="cfArchDir" style="flex:1;min-width:180px" placeholder="/vol1/1000/logs-archive">
+                    <input type="text" id="cfArchDir" style="flex:1;min-width:180px" placeholder="/vol1/1000/你的共享文件夹/fnlogs">
                     <button class="btn ghost sm" id="cfArchPick" type="button">选择文件夹</button>
                   </div>
                   <span class="hint-tip" id="cfArchRoots" style="font-size:11px"></span>

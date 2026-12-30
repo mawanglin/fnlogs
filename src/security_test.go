@@ -263,16 +263,21 @@ func TestShareFolderArchiveModeAndFSBrowse(t *testing.T) {
 	t.Setenv("TRIM_DATA_SHARE_PATHS", shareDir)
 	t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", authDir)
 
-	// 1) ArchiveMode=share / authorized 自动定位到飞牛共享文件夹
+	// 1) ArchiveMode=share / authorized 自动定位到飞牛共享文件夹（授权上级目录自动建 fnlogs 子目录，本身叫 fnlogs 不套娃）
 	cfg := getCfg()
 	cfg.ArchiveDir = ""
 	cfg.ArchiveMode = "share"
-	if got := ArchiveDir(cfg); got != filepath.Join(shareDir, "archive") {
-		t.Fatalf("expected share archive dir, got %q", got)
+	if got := ArchiveDir(cfg); got != shareDir {
+		t.Fatalf("expected share archive dir %q (no double fnlogs), got %q", shareDir, got)
 	}
 	cfg.ArchiveMode = "authorized"
-	if got := ArchiveDir(cfg); got != filepath.Join(authDir, "fnlogs-archive") {
-		t.Fatalf("expected authorized archive dir, got %q", got)
+	if got := ArchiveDir(cfg); got != filepath.Join(authDir, "fnlogs") {
+		t.Fatalf("expected authorized archive dir %q, got %q", filepath.Join(authDir, "fnlogs"), got)
+	}
+	// 直接把归档目录设成授权根目录（上级共享文件夹）时，也自动落到其下的 fnlogs 子目录
+	cfg.ArchiveDir = authDir
+	if got := ArchiveDir(cfg); got != filepath.Join(authDir, "fnlogs") {
+		t.Fatalf("expected parent authorized dir to auto-append fnlogs, got %q", got)
 	}
 
 	app := &App{store: s, hub: NewHub(), ing: NewIngestor(s, NewHub()), fnSys: newFnSyslogSyncer(s)}

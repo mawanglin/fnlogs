@@ -1605,6 +1605,10 @@ func (a *App) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 	}
 	a.ing.Apply(getCfg())
 	cur := getCfg()
+	// 若配置了共享文件夹/授权目录作为归档位置，保存时立即创建 fnlogs 目录（方便用户在文件管理中立刻看到）
+	if cur.ArchiveDir != "" || cur.ArchiveMode == "share" || cur.ArchiveMode == "authorized" {
+		_ = os.MkdirAll(ArchiveDir(cur), 0o750)
+	}
 	if a.webDirect != nil {
 		if err := a.webDirect.Apply(webDirectOn(cur)); err != nil {
 			fail(w, http.StatusInternalServerError, "直连网址访问切换失败："+err.Error())
