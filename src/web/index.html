@@ -387,7 +387,11 @@
                     <button class="btn ghost sm" id="cfTokenNew" type="button">重置</button>
                   </div>
                 </label>
-                <label class="fld"><span>日志文件监视路径（每行一个，支持通配符）</span>
+                <label class="fld">
+                  <span style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                    <span>日志文件监视路径（每行一个，支持通配符）</span>
+                    <button class="btn ghost sm" id="cfTailPick" type="button">选择共享文件夹</button>
+                  </span>
                   <textarea id="cfTail" rows="3" placeholder="/vol1/1000/logs/*.log"></textarea>
                   <span class="hint-tip" id="cfAuthPaths" style="font-size:11px"></span>
                 </label>
@@ -444,8 +448,14 @@
                   <label class="fld"><span>条件一：主库大于（MB）</span><input type="number" id="cfArchMB" min="0" placeholder="0 表示不启用"></label>
                   <label class="fld"><span>条件二：日志早于（天）</span><input type="number" id="cfArchDays" min="0" placeholder="0 表示不启用"></label>
                 </div>
-                <label class="fld"><span>归档保存位置（留空用应用数据目录）</span><input type="text" id="cfArchDir" placeholder="/vol1/1000/logs-archive"></label>
-                <p class="hint-tip">归档把冷数据搬出主库：<b>按时间</b>触发生成 .log 文本（可直接 grep/导入），<b>按容量</b>触发打包成 .tar.gz 省空间。<br>「查看」可直接在归档里检索；归档完成后主库会自动压缩回收空间。<br>手动「立即归档」不看阈值：主库超过 100 MB 就打包成 .tar.gz 压到 90 MB 左右。放到共享目录需先在「应用设置 → 授权目录」授权。</p>
+                <label class="fld"><span>归档保存位置（留空按向导模式自动存放，或点击选择飞牛共享文件夹）</span>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <input type="text" id="cfArchDir" style="flex:1;min-width:180px" placeholder="/vol1/1000/logs-archive">
+                    <button class="btn ghost sm" id="cfArchPick" type="button">选择文件夹</button>
+                  </div>
+                  <span class="hint-tip" id="cfArchRoots" style="font-size:11px"></span>
+                </label>
+                <p class="hint-tip">归档把冷数据搬出主库：<b>按时间</b>触发生成 .log 文本（可直接 grep/导入），<b>按容量</b>触发打包成 .tar.gz 省空间。<br>「查看」可直接在归档里检索；归档完成后主库会自动压缩回收空间。<br>手动「立即归档」不看阈值：主库超过 100 MB 就打包成 .tar.gz 压到 90 MB 左右。可直接使用应用共享文件夹 <code>fnlogs</code>，或先在「应用设置 → 授权目录」添加其他飞牛共享文件夹。</p>
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
                   <button class="btn ghost sm" id="archRun" type="button">立即归档</button>
                   <button class="btn ghost sm" id="archReload" type="button">刷新列表</button>

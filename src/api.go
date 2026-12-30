@@ -14,7 +14,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -101,6 +103,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/ai/chat", a.handleAIChat)
 	mux.HandleFunc("GET /api/reports", a.handleReports)
 	mux.HandleFunc("POST /api/reports", a.handleReportAction)
+	mux.HandleFunc("GET /api/fs/browse", a.handleFSBrowse)
 	mux.HandleFunc("GET /api/ingest", a.ing.HandleHTTPIngest)
 	mux.HandleFunc("POST /api/ingest", a.ing.HandleHTTPIngest)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +172,8 @@ func isAdminOnlyGET(p string) bool {
 		p == "/api/rules",
 		p == "/api/fnos-syslog",
 		p == "/api/logs/export",
-		strings.HasPrefix(p, "/api/archive"):
+		strings.HasPrefix(p, "/api/archive"),
+		strings.HasPrefix(p, "/api/fs/"):
 		return true
 	}
 	return false
@@ -1382,8 +1386,107 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		},
 		"status":  a.ing.Status(),
 		"version": appVersion,
-		// 用户在「应用设置 → 授权目录」里给应用的目录，文件监视只能读这些范围
-		"authorized_paths": authorizedPaths(),
+		// 飞牛应用共享文件夹（TRIM_DATA_SHARE_PATHS）与「应用设置 → 授权目录」（TRIM_DATA_ACCESSIBLE_PATHS）
+		"share_paths":           sharePaths(),
+		"authorized_paths":      authorizedPaths(),
+		"effective_archive_dir": ArchiveDir(cfg),
+	})
+}
+
+// handleFSBrowse 安全浏览飞牛应用共享文件夹与已授权目录，供设置页可视化点选目录/日志文件。
+// 严格限制在 TRIM_DATA_SHARE_PATHS 与 TRIM_DATA_ACCESSIBLE_PATHS 范围内，拒绝软链逃逸，绝不暴露宿主机任意目录。
+func (a *App) handleFSBrowse(w http.ResponseWriter, r *http.Request) {
+	roots := accessibleRoots()
+	reqPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	wantFiles := r.URL.Query().Get("files") == "1"
+
+	if reqPath == "" {
+		writeJSON(w, map[string]any{
+			"ok":      true,
+			"path":    "",
+			"parent":  "",
+			"roots":   roots,
+			"entries": []any{},
+		})
+		return
+	}
+	if len(roots) == 0 {
+		fail(w, 403, "当前未配置飞牛应用共享文件夹或授权目录")
+		return
+	}
+	if strings.ContainsAny(reqPath, "\x00") || !filepath.IsAbs(reqPath) {
+		fail(w, 400, "目录路径不合法")
+		return
+	}
+	realPath := resolveSymlinksBestEffort(reqPath)
+	if !pathAllowed(realPath) {
+		fail(w, 403, "目标目录不在共享文件夹或授权目录范围内")
+		return
+	}
+	fi, err := os.Stat(realPath)
+	if err != nil || !fi.IsDir() {
+		fail(w, 404, "目录不存在或无法访问")
+		return
+	}
+	dirEnts, err := os.ReadDir(realPath)
+	if err != nil {
+		fail(w, 403, "读取目录失败："+err.Error())
+		return
+	}
+
+	type fsEntry struct {
+		Name     string `json:"name"`
+		Path     string `json:"path"`
+		IsDir    bool   `json:"is_dir"`
+		Size     int64  `json:"size,omitempty"`
+		Writable bool   `json:"writable,omitempty"`
+	}
+	dirs := make([]fsEntry, 0, len(dirEnts))
+	files := make([]fsEntry, 0, 16)
+	for _, de := range dirEnts {
+		name := de.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		full := filepath.Join(realPath, name)
+		// 跳过指向授权范围之外的软链，防止目录逃逸
+		if de.Type()&os.ModeSymlink != 0 {
+			if !pathAllowed(full) {
+				continue
+			}
+		}
+		info, ierr := os.Stat(full)
+		if ierr != nil {
+			continue
+		}
+		if info.IsDir() {
+			dirs = append(dirs, fsEntry{Name: name, Path: full, IsDir: true})
+		} else if wantFiles {
+			low := strings.ToLower(name)
+			if strings.HasSuffix(low, ".log") || strings.HasSuffix(low, ".txt") || strings.Contains(low, ".log.") {
+				files = append(files, fsEntry{Name: name, Path: full, IsDir: false, Size: info.Size()})
+			}
+		}
+	}
+	sort.Slice(dirs, func(i, j int) bool { return strings.ToLower(dirs[i].Name) < strings.ToLower(dirs[j].Name) })
+	sort.Slice(files, func(i, j int) bool { return strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name) })
+	entries := append(dirs, files...)
+	if len(entries) > 200 {
+		entries = entries[:200]
+	}
+
+	// 计算返回上级路径：若上级已超出可访问根，则置空回到根目录列表
+	parent := filepath.Dir(realPath)
+	if parent == realPath || !pathAllowed(parent) {
+		parent = ""
+	}
+	writeJSON(w, map[string]any{
+		"ok":       true,
+		"path":     realPath,
+		"parent":   parent,
+		"writable": isDirWritable(realPath),
+		"roots":    roots,
+		"entries":  entries,
 	})
 }
 

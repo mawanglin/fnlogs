@@ -52,6 +52,29 @@ func ArchiveDir(cfg Config) string {
 	if strings.TrimSpace(cfg.ArchiveDir) != "" {
 		return filepath.Clean(cfg.ArchiveDir)
 	}
+	switch strings.TrimSpace(cfg.ArchiveMode) {
+	case "authorized":
+		for _, p := range authorizedPaths() {
+			cand := filepath.Join(p, "fnlogs-archive")
+			if err := os.MkdirAll(cand, 0o750); err == nil && isDirWritable(cand) {
+				return cand
+			}
+		}
+		// 授权目录不可用时依次回退应用共享文件夹 → 应用私有数据目录
+		for _, p := range sharePaths() {
+			cand := filepath.Join(p, "archive")
+			if err := os.MkdirAll(cand, 0o750); err == nil && isDirWritable(cand) {
+				return cand
+			}
+		}
+	case "share":
+		for _, p := range sharePaths() {
+			cand := filepath.Join(p, "archive")
+			if err := os.MkdirAll(cand, 0o750); err == nil && isDirWritable(cand) {
+				return cand
+			}
+		}
+	}
 	return filepath.Join(varDir, "archive")
 }
 

@@ -247,3 +247,71 @@ func TestArchiveDownloadAllowsLogAndTarGz(t *testing.T) {
 	// 时间戳辅助验证：非空
 	_ = time.Now()
 }
+
+func TestShareFolderArchiveModeAndFSBrowse(t *testing.T) {
+	s, base := setupTestEnv(t)
+	shareDir := filepath.Join(base, "appshare", "fnlogs")
+	authDir := filepath.Join(base, "user-share")
+	outsideDir := filepath.Join(base, "outside")
+	_ = os.MkdirAll(filepath.Join(shareDir, "sub1"), 0o755)
+	_ = os.MkdirAll(filepath.Join(authDir, "logs"), 0o755)
+	_ = os.MkdirAll(outsideDir, 0o755)
+	_ = os.WriteFile(filepath.Join(authDir, "logs", "router.log"), []byte("hi\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(outsideDir, "secret.log"), []byte("secret\n"), 0o644)
+	_ = os.Symlink(outsideDir, filepath.Join(authDir, "escape-link"))
+
+	t.Setenv("TRIM_DATA_SHARE_PATHS", shareDir)
+	t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", authDir)
+
+	// 1) ArchiveMode=share / authorized 自动定位到飞牛共享文件夹
+	cfg := getCfg()
+	cfg.ArchiveDir = ""
+	cfg.ArchiveMode = "share"
+	if got := ArchiveDir(cfg); got != filepath.Join(shareDir, "archive") {
+		t.Fatalf("expected share archive dir, got %q", got)
+	}
+	cfg.ArchiveMode = "authorized"
+	if got := ArchiveDir(cfg); got != filepath.Join(authDir, "fnlogs-archive") {
+		t.Fatalf("expected authorized archive dir, got %q", got)
+	}
+
+	app := &App{store: s, hub: NewHub(), ing: NewIngestor(s, NewHub()), fnSys: newFnSyslogSyncer(s)}
+	h := app.Routes()
+	withGateway := func(req *http.Request, admin string) *http.Request {
+		req = req.WithContext(context.WithValue(req.Context(), connKindKey{}, true))
+		req.Header.Set("X-Trim-Userid", "u1000")
+		req.Header.Set("X-Trim-Isadmin", admin)
+		return req
+	}
+
+	// 2) 非管理员访问 /api/fs/browse -> 403
+	rec0 := httptest.NewRecorder()
+	h.ServeHTTP(rec0, withGateway(httptest.NewRequest(http.MethodGet, "/api/fs/browse", nil), "false"))
+	if rec0.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin /api/fs/browse, got %d", rec0.Code)
+	}
+
+	// 3) 管理员列根目录：同时包含 share 与 authorized
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, withGateway(httptest.NewRequest(http.MethodGet, "/api/fs/browse", nil), "true"))
+	if rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), shareDir) || !strings.Contains(rec1.Body.String(), authDir) {
+		t.Fatalf("expected both share & authorized roots, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+
+	// 4) 浏览授权目录：不露出逃逸软链 escape-link
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, withGateway(httptest.NewRequest(http.MethodGet, "/api/fs/browse?files=1&path="+authDir, nil), "true"))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 browsing authDir, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if strings.Contains(rec2.Body.String(), "escape-link") {
+		t.Fatalf("symlink escaping authorized root must be hidden: %s", rec2.Body.String())
+	}
+
+	// 5) 直接尝试浏览越权目录 outsideDir -> 403
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, withGateway(httptest.NewRequest(http.MethodGet, "/api/fs/browse?path="+outsideDir, nil), "true"))
+	if rec3.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for outsideDir, got %d: %s", rec3.Code, rec3.Body.String())
+	}
+}

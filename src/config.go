@@ -59,6 +59,7 @@ type Config struct {
 	ArchiveEnable    bool   `json:"archive_enable"`
 	ArchiveAfterMB   int    `json:"archive_after_mb"`
 	ArchiveAfterDays int    `json:"archive_after_days"`
+	ArchiveMode      string `json:"archive_mode,omitempty"` // share | authorized | appdata | ""
 	ArchiveDir       string `json:"archive_dir"`
 
 	// AI 总开关：关闭后不发起任何模型请求（测试连接 / 获取模型 / 告警分析 / 报告分析全部停用）
@@ -153,6 +154,26 @@ func normalizePorts(c *Config) {
 	c.ExtraPorts = out
 }
 
+// sharePaths 应用自带的飞牛共享文件夹（config/resource 声明 data-share 后由飞牛注入 TRIM_DATA_SHARE_PATHS）。
+func sharePaths() []string {
+	raw := strings.TrimSpace(os.Getenv("TRIM_DATA_SHARE_PATHS"))
+	if raw == "" {
+		return nil
+	}
+	out := make([]string, 0, 2)
+	seen := map[string]bool{}
+	for _, p := range strings.Split(raw, ":") {
+		if p = strings.TrimSpace(p); p != "" {
+			cp := filepath.Clean(p)
+			if !seen[cp] {
+				seen[cp] = true
+				out = append(out, cp)
+			}
+		}
+	}
+	return out
+}
+
 // authorizedPaths 用户在「应用设置 → 授权目录」里授予的目录（网关注入）。
 // 应用以包用户运行，未授权的目录本来也读不到；这里再做一层范围校验，
 // 避免把路径当成可信输入（例如 ../../ 或软链穿越到其他目录）。
@@ -162,10 +183,88 @@ func authorizedPaths() []string {
 		return nil
 	}
 	out := make([]string, 0, 4)
+	seen := map[string]bool{}
 	for _, p := range strings.Split(raw, ":") {
 		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, filepath.Clean(p))
+			cp := filepath.Clean(p)
+			if !seen[cp] {
+				seen[cp] = true
+				out = append(out, cp)
+			}
 		}
+	}
+	return out
+}
+
+type folderRoot struct {
+	Path     string `json:"path"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"` // "share" | "authorized"
+	Writable bool   `json:"writable"`
+}
+
+func isDirWritable(dir string) bool {
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	f, err := os.CreateTemp(dir, ".fnlogs-probe-*")
+	if err != nil {
+		return false
+	}
+	p := f.Name()
+	_ = f.Close()
+	_ = os.Remove(p)
+	return true
+}
+
+// accessibleRoots 返回应用可访问的全部飞牛共享文件夹根（应用共享文件夹 + 用户授权目录）。
+func accessibleRoots() []folderRoot {
+	out := make([]folderRoot, 0, 6)
+	seen := map[string]bool{}
+	for _, p := range sharePaths() {
+		real := resolveSymlinksBestEffort(p)
+		if seen[real] {
+			continue
+		}
+		seen[real] = true
+		base := filepath.Base(p)
+		if base == "" || base == "." || base == string(os.PathSeparator) {
+			base = "fnlogs"
+		}
+		out = append(out, folderRoot{
+			Path:     p,
+			Name:     "应用共享文件夹 · " + base,
+			Kind:     "share",
+			Writable: isDirWritable(p),
+		})
+	}
+	for _, p := range authorizedPaths() {
+		real := resolveSymlinksBestEffort(p)
+		if seen[real] {
+			continue
+		}
+		seen[real] = true
+		base := filepath.Base(p)
+		if base == "" || base == "." || base == string(os.PathSeparator) {
+			base = p
+		}
+		out = append(out, folderRoot{
+			Path:     p,
+			Name:     "授权目录 · " + base,
+			Kind:     "authorized",
+			Writable: isDirWritable(p),
+		})
+	}
+	return out
+}
+
+// accessibleRootPaths 返回全部可访问根目录的路径列表。
+func accessibleRootPaths() []string {
+	roots := accessibleRoots()
+	out := make([]string, 0, len(roots))
+	for _, r := range roots {
+		out = append(out, r.Path)
 	}
 	return out
 }
@@ -203,12 +302,12 @@ func isWithinDir(target, root string) bool {
 	return t == r || strings.HasPrefix(t, r+string(os.PathSeparator))
 }
 
-// pathAllowed 判断路径是否落在授权目录内（先解析软链再按目录边界判断，
+// pathAllowed 判断路径是否落在飞牛应用共享文件夹或授权目录内（先解析软链再按目录边界判断，
 // 避免 /vol1/share 放行 /vol1/share-other 或软链穿越到外部目录）。
 func pathAllowed(target string) bool {
-	roots := authorizedPaths()
+	roots := accessibleRootPaths()
 	if len(roots) == 0 {
-		return true // 未启用授权机制时不额外限制，交给文件系统权限
+		return true // 未启用飞牛目录沙箱时不额外限制，交给文件系统权限
 	}
 	t := resolveSymlinksBestEffort(target)
 	for _, r := range roots {
@@ -329,6 +428,22 @@ func newToken() string {
 	return hex.EncodeToString(b)
 }
 
+// applyArchiveModeBootstrap 读取应用设置向导（wizard/config）写入的一次性归档位置引导文件。
+func applyArchiveModeBootstrap(cfg *Config) {
+	p := filepath.Join(etcDir, "archive_mode.bootstrap")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	_ = os.Remove(p)
+	mode := strings.TrimSpace(string(b))
+	switch mode {
+	case "share", "authorized", "appdata":
+		cfg.ArchiveMode = mode
+		cfg.ArchiveDir = "" // 清空手填路径，让所选模式生效
+	}
+}
+
 // applyDirectAuthBootstrap 读取安装/升级向导写入的一次性引导文件，
 // 把用户设置的直连账密写入配置（随后加密落盘），并删除引导文件。
 func applyDirectAuthBootstrap(cfg *Config) {
@@ -419,8 +534,9 @@ func loadCfg() {
 	}
 	// 密钥类字段在磁盘上是 enc:v1: 密文；兼容旧明文并在保存时自动加密
 	decryptCfgSecrets(&cfg)
-	// 安装/升级向导收集的直连账密（一次性引导文件）优先写入
+	// 安装/升级向导收集的直连账密与归档位置（一次性引导文件）优先写入
 	applyDirectAuthBootstrap(&cfg)
+	applyArchiveModeBootstrap(&cfg)
 	cfg.WebUser = normalizeWebUser(cfg.WebUser)
 	if cfg.WebDirectEnable == nil {
 		cfg.WebDirectEnable = boolPtr(true)

@@ -2109,13 +2109,146 @@ async function loadConfig() {
     $('#cfArchDir').value = c.archive_dir || '';
     loadArchive();
 
+    const shares = r.share_paths || [];
     const roots = r.authorized_paths || [];
-    $('#cfAuthPaths').textContent = roots.length
-      ? '已授权目录：' + roots.join('、')
-      : '尚未授权任何目录。需要读取共享目录里的日志文件时，先到「应用设置 → 授权目录」里添加，否则路径会被跳过。';
+    const parts = [];
+    if (shares.length) parts.push('应用共享文件夹：' + shares.join('、'));
+    if (roots.length) parts.push('已授权目录：' + roots.join('、'));
+    $('#cfAuthPaths').textContent = parts.length
+      ? parts.join(' ｜ ')
+      : '尚未检测到共享文件夹或授权目录。需要读取飞牛共享文件夹里的日志文件时，可先到「应用设置 → 授权目录」里添加并重启应用。';
+    if ($('#cfArchRoots')) {
+      const eff = r.effective_archive_dir || '';
+      $('#cfArchRoots').textContent = (eff ? '当前生效归档目录：' + eff : '') + (parts.length ? (eff ? ' ｜ ' : '') + parts.join(' ｜ ') : '');
+    }
     renderIngestCode();
     loadDbInfo();
   } catch (e) { toast('读取设置失败：' + e.message, true); }
+}
+
+// 可视化飞牛共享文件夹选择器（浏览应用共享文件夹 + 已授权目录，绝不越权）
+function openFolderPicker(opt) {
+  const mode = opt.mode || 'dir'; // 'dir'（归档目录）| 'tail'（监视目录或日志文件）
+  const wantFiles = mode === 'tail' ? '1' : '0';
+  let curPath = '';
+  let curParent = '';
+  let curWritable = true;
+
+  $('#modal').className = 'modal wide';
+  $('#modal').innerHTML = `
+    <div style="display:flex;align-items:flex-start;gap:10px">
+      <div style="flex:1;min-width:0">
+        <h3>${esc(opt.title || '选择飞牛共享文件夹')}</h3>
+        <div class="sub mono" id="fpCurPath" style="font-size:11px">根目录（应用共享文件夹与已授权目录）</div>
+      </div>
+      <button class="modal-close" id="fpClose" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="fp-bar">
+      <button class="btn ghost sm" id="fpUp" type="button" disabled>↑ 返回上级</button>
+      <button class="btn ghost sm" id="fpRootsBtn" type="button">根目录</button>
+      <span class="spacer"></span>
+      <span class="hint-tip" id="fpStatus" style="font-size:11px"></span>
+    </div>
+    <div id="fpList" class="list fp-list"></div>
+    <div class="actions">
+      <button class="btn ghost" id="fpCancel" type="button">取消</button>
+      ${mode === 'tail'
+        ? '<button class="btn" id="fpPickGlob" type="button" disabled>监视此目录（*.log）</button>'
+        : '<button class="btn" id="fpPickDir" type="button" disabled>选择此文件夹</button>'}
+    </div>`;
+  showMaskEl($('#mask'));
+  $('#fpClose').onclick = closeModal;
+  $('#fpCancel').onclick = closeModal;
+
+  const updateActionButtons = () => {
+    $('#fpUp').disabled = !curPath;
+    if (mode === 'tail') {
+      $('#fpPickGlob').disabled = !curPath;
+    } else {
+      $('#fpPickDir').disabled = !curPath || !curWritable;
+    }
+  };
+
+  const loadDir = async targetPath => {
+    const listEl = $('#fpList');
+    listEl.innerHTML = '<div class="empty" style="padding:20px 0">正在读取目录…</div>';
+    try {
+      const qs = 'fs/browse?files=' + wantFiles + (targetPath ? '&path=' + encodeURIComponent(targetPath) : '');
+      const r = await api(qs);
+      curPath = r.path || '';
+      curParent = r.parent || '';
+      curWritable = r.writable !== false;
+      $('#fpCurPath').textContent = curPath || '根目录（应用共享文件夹与飞牛授权目录）';
+      $('#fpStatus').textContent = curPath ? (curWritable ? '可读写' : '只读（不可作为归档目录）') : '';
+      updateActionButtons();
+
+      if (!curPath) {
+        const roots = r.roots || [];
+        if (!roots.length) {
+          listEl.innerHTML = `<div class="empty" style="padding:22px 10px"><b>没有可用的飞牛共享文件夹</b>请先在飞牛应用中心 → 日志中心 → 设置 → <b>授权目录</b> 中添加共享文件夹并重启应用，或确保已启用应用共享文件夹 <code>fnlogs</code>。</div>`;
+          return;
+        }
+        listEl.innerHTML = roots.map(rt => `
+          <div class="fp-row" data-fp-enter="${esc(rt.path)}">
+            <span class="fp-ico">${rt.kind === 'share' ? '📁' : '🔐'}</span>
+            <div class="fp-main">
+              <b>${esc(rt.name)}</b>
+              <small class="mono">${esc(rt.path)}</small>
+            </div>
+            <span class="chip ${rt.writable ? 'teal' : ''}">${rt.writable ? '可读写' : '只读'}</span>
+            <span class="chev">›</span>
+          </div>`).join('');
+        return;
+      }
+
+      const entries = r.entries || [];
+      if (!entries.length) {
+        listEl.innerHTML = `<div class="empty" style="padding:22px 10px"><b>当前文件夹下没有${mode === 'tail' ? '子目录或日志文件' : '子目录'}</b>${mode === 'dir' ? '可直接点击右下角「选择此文件夹」' : '可直接点击右下角「监视此目录（*.log）」'}</div>`;
+        return;
+      }
+      listEl.innerHTML = entries.map(e => e.is_dir
+        ? `<div class="fp-row" data-fp-enter="${esc(e.path)}">
+            <span class="fp-ico">📁</span>
+            <div class="fp-main"><b>${esc(e.name)}</b><small class="mono">${esc(e.path)}</small></div>
+            <span class="chev">›</span>
+          </div>`
+        : `<div class="fp-row file" data-fp-file="${esc(e.path)}">
+            <span class="fp-ico">📄</span>
+            <div class="fp-main"><b>${esc(e.name)}</b><small>${fmtSize((e.size || 0) / 1048576)} · 点击加入监视</small></div>
+            <button class="btn ghost sm" type="button">选择</button>
+          </div>`).join('');
+    } catch (e) {
+      listEl.innerHTML = `<div class="empty" style="padding:20px 10px">读取失败：${esc(e.message)}</div>`;
+    }
+  };
+
+  $('#fpUp').onclick = () => loadDir(curParent);
+  $('#fpRootsBtn').onclick = () => loadDir('');
+  $('#fpList').addEventListener('click', ev => {
+    const enter = ev.target.closest('[data-fp-enter]');
+    if (enter) { loadDir(enter.dataset.fpEnter); return; }
+    const file = ev.target.closest('[data-fp-file]');
+    if (file && opt.onPick) {
+      opt.onPick(file.dataset.fpFile);
+      closeModal();
+    }
+  });
+  if ($('#fpPickDir')) {
+    $('#fpPickDir').onclick = () => {
+      if (!curPath || !curWritable) return;
+      if (opt.onPick) opt.onPick(curPath);
+      closeModal();
+    };
+  }
+  if ($('#fpPickGlob')) {
+    $('#fpPickGlob').onclick = () => {
+      if (!curPath) return;
+      const glob = curPath.replace(/\/+$/, '') + '/*.log';
+      if (opt.onPick) opt.onPick(glob);
+      closeModal();
+    };
+  }
+  loadDir('');
 }
 
 async function loadFnSysStatus() {
@@ -3119,6 +3252,29 @@ function bindEvents() {
     finally { btn.disabled = false; btn.textContent = label; }
   };
   $('#archReload').onclick = loadArchive;
+  if ($('#cfArchPick')) {
+    $('#cfArchPick').onclick = () => openFolderPicker({
+      mode: 'dir',
+      title: '选择归档保存文件夹（飞牛共享文件夹 / 授权目录）',
+      onPick: p => {
+        $('#cfArchDir').value = p;
+        toast('已选择归档目录，点底部「保存」后生效');
+      },
+    });
+  }
+  if ($('#cfTailPick')) {
+    $('#cfTailPick').onclick = () => openFolderPicker({
+      mode: 'tail',
+      title: '选择要监视的飞牛共享文件夹或日志文件',
+      onPick: p => {
+        const ta = $('#cfTail');
+        const lines = ta.value.split('\n').map(s => s.trim()).filter(Boolean);
+        if (!lines.includes(p)) lines.push(p);
+        ta.value = lines.join('\n');
+        toast('已加入监视路径，点底部「保存」后生效');
+      },
+    });
+  }
   $('#archRun').onclick = async () => {
     try {
       const r = await api('archive', { action: 'run' });

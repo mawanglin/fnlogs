@@ -916,8 +916,19 @@ input[type="checkbox"].ui-sw:focus-visible { box-shadow: 0 0 0 3px var(--accent-
 }
 
 .arch-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 2px 0; flex-wrap: wrap; border-top: 1px dashed var(--line); margin-top: 6px; }
-.arch-modal-list { max-height: 56vh; overflow: auto; padding-right: 4px; }
+.arch-modal-list { max-height: 56vh; max-height: 56dvh; overflow: auto; padding-right: 4px; }
 .arch-modal-list .arch-row:first-child { padding-top: 2px; }
+
+/* 飞牛共享文件夹可视化选择器 */
+.fp-bar { display: flex; align-items: center; gap: 8px; margin: 10px 0 8px; flex-wrap: wrap; }
+.fp-bar .spacer { flex: 1; }
+.fp-list { max-height: 50vh; max-height: 50dvh; overflow: auto; border: 1px solid var(--line); border-radius: 12px; padding: 4px; background: var(--card-2); }
+.fp-row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 9px; cursor: pointer; transition: background .14s; }
+.fp-row:hover { background: var(--accent-soft); }
+.fp-ico { font-size: 16px; line-height: 1; flex: none; }
+.fp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.fp-main b { font-size: 12.5px; color: var(--txt); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-main small { font-size: 10.8px; color: var(--dim-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ============================================================
    侧栏折叠（桌面端收成图标栏，移动端抽屉不参与）

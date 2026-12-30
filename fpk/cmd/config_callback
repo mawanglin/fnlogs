@@ -1,7 +1,22 @@
 #!/bin/bash
-# 配置变更后：重启服务让新配置生效
+# 配置变更后：如用户在应用设置向导里显式切换了归档位置，则写入一次性引导文件并重启服务生效
 set -u
 DIR="$(cd "$(dirname "$0")" && pwd)"
+APPNAME="${TRIM_APPNAME:-fnlogs}"
+ETC="${TRIM_PKGETC:-/var/apps/$APPNAME/etc}"
+mkdir -p "$ETC" 2>/dev/null
+
+MODE="${wizard_archive_mode:-keep}"
+case "$MODE" in
+  share|authorized|appdata)
+    umask 077
+    printf '%s\n' "$MODE" > "$ETC/archive_mode.bootstrap.tmp" 2>/dev/null && \
+      mv -f "$ETC/archive_mode.bootstrap.tmp" "$ETC/archive_mode.bootstrap" 2>/dev/null
+    chown fnlogs:fnlogs "$ETC/archive_mode.bootstrap" 2>/dev/null || true
+    chmod 600 "$ETC/archive_mode.bootstrap" 2>/dev/null || true
+    ;;
+esac
+
 "$DIR/main" stop >/dev/null 2>&1
 "$DIR/main" start >/dev/null 2>&1
 exit 0

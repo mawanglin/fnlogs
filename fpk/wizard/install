@@ -87,5 +87,34 @@
         ]
       }
     ]
+  },
+  {
+    "stepTitle": "归档目录（飞牛共享文件夹）",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "冷日志归档可放在应用自带的飞牛共享文件夹「fnlogs」（在文件管理里直接可见、卸载应用不会删除），也可放在飞牛「应用设置 → 授权目录」授予的共享文件夹里，或保留在应用私有数据目录中。安装后随时可在应用「设置 → 归档」里直接可视化点选子文件夹。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_archive_mode",
+        "label": "默认归档存放位置",
+        "initValue": "share",
+        "options": [
+          {
+            "label": "应用共享文件夹「fnlogs」（推荐，文件管理可见、卸载不删）",
+            "value": "share"
+          },
+          {
+            "label": "飞牛授权目录（其下的 fnlogs-archive 子目录；未授权时自动回退）",
+            "value": "authorized"
+          },
+          {
+            "label": "应用私有数据目录（传统方式）",
+            "value": "appdata"
+          }
+        ]
+      }
+    ]
   }
 ]
