@@ -1,9 +1,34 @@
 #!/bin/bash
-# 升级后：重新校准执行位
+# 升级后：重新校准执行位、若回调携带向导参数则落盘，并统一校准目录与配置文件属主
 set -u
 APPNAME="${TRIM_APPNAME:-fnlogs}"
 APPDEST="${TRIM_APPDEST:-/var/apps/$APPNAME/target}"
+ETC="${TRIM_PKGETC:-/var/apps/$APPNAME/etc}"
+VAR="${TRIM_PKGVAR:-/var/apps/$APPNAME/var}"
+
 for b in "$APPDEST/bin/fnlogs" "$APPDEST/bin/fnlogs-arm64"; do
   [ -f "$b" ] && chmod 755 "$b" 2>/dev/null
+done
+chmod 755 "$APPDEST" 2>/dev/null
+
+mkdir -p "$ETC" "$VAR" 2>/dev/null
+if [ -n "${wizard_web_user:-}" ] || [ -n "${wizard_web_pass:-}" ]; then
+  U="${wizard_web_user:-admin}"
+  P="${wizard_web_pass:-}"
+  case "$U" in ''|*:*|*[[:space:]]*) U=admin ;; esac
+  if [ "${#P}" -ge 8 ] && [ "${#P}" -le 64 ]; then
+    umask 077
+    printf 'user=%s\npass=%s\n' "$U" "$P" > "$ETC/direct_auth.bootstrap.tmp" 2>/dev/null && \
+      mv -f "$ETC/direct_auth.bootstrap.tmp" "$ETC/direct_auth.bootstrap" 2>/dev/null
+  fi
+fi
+
+chown fnlogs:fnlogs "$ETC" "$VAR" 2>/dev/null || true
+chmod 750 "$ETC" "$VAR" 2>/dev/null || true
+for f in "$ETC/config.json" "$ETC/wizard.bootstrap" "$ETC/direct_auth.bootstrap" "$ETC/archive_mode.bootstrap"; do
+  if [ -f "$f" ]; then
+    chown fnlogs:fnlogs "$f" 2>/dev/null || true
+    chmod 600 "$f" 2>/dev/null || true
+  fi
 done
 exit 0

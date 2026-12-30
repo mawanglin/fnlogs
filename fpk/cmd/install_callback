@@ -1,10 +1,63 @@
 #!/bin/bash
-# 安装后：校准可执行位（fnpack 在部分环境会丢执行位）
+# 安装后：校准可执行位、写入向导引导配置，并将配置/数据目录属主统一校准为包用户 fnlogs
 set -u
 APPNAME="${TRIM_APPNAME:-fnlogs}"
 APPDEST="${TRIM_APPDEST:-/var/apps/$APPNAME/target}"
+ETC="${TRIM_PKGETC:-/var/apps/$APPNAME/etc}"
+VAR="${TRIM_PKGVAR:-/var/apps/$APPNAME/var}"
+
 for b in "$APPDEST/bin/fnlogs" "$APPDEST/bin/fnlogs-arm64"; do
   [ -f "$b" ] && chmod 755 "$b" 2>/dev/null
 done
 chmod 755 "$APPDEST" 2>/dev/null
+
+mkdir -p "$ETC" "$VAR" 2>/dev/null
+
+# 飞牛应用中心在 install_callback 阶段包用户与目录均已就绪，在此写入一次性引导文件确保向导参数 100% 生效
+if [ -n "${wizard_port:-}" ] || [ -n "${wizard_ret:-}" ] || [ -n "${wizard_archive_mode:-}" ] || [ -n "${wizard_web_user:-}" ] || [ -n "${wizard_web_pass:-}" ]; then
+  umask 077
+  TMP="$ETC/wizard.bootstrap.tmp"
+  : > "$TMP" 2>/dev/null
+  if [ -n "${wizard_port:-}" ]; then
+    case "$wizard_port" in ''|*[!0-9]*) ;; *)
+      if [ "$wizard_port" -ge 1024 ] && [ "$wizard_port" -le 65535 ]; then
+        printf 'syslog_port=%s\n' "$wizard_port" >> "$TMP"
+      fi
+    ;; esac
+  fi
+  if [ -n "${wizard_ret:-}" ]; then
+    case "$wizard_ret" in ''|*[!0-9]*) ;; *)
+      if [ "$wizard_ret" -ge 1 ] && [ "$wizard_ret" -le 3650 ]; then
+        printf 'retention_days=%s\n' "$wizard_ret" >> "$TMP"
+      fi
+    ;; esac
+  fi
+  case "${wizard_archive_mode:-}" in
+    share|authorized|appdata) printf 'archive_mode=%s\n' "$wizard_archive_mode" >> "$TMP" ;;
+  esac
+  if [ -n "${wizard_web_user:-}" ]; then
+    U="$wizard_web_user"
+    case "$U" in ''|*:*|*[[:space:]]*) U=admin ;; esac
+    printf 'web_user=%s\n' "$U" >> "$TMP"
+  fi
+  if [ -n "${wizard_web_pass:-}" ] && [ "${#wizard_web_pass}" -ge 8 ] && [ "${#wizard_web_pass}" -le 64 ]; then
+    printf 'web_pass=%s\n' "$wizard_web_pass" >> "$TMP"
+  fi
+  if [ -s "$TMP" ]; then
+    mv -f "$TMP" "$ETC/wizard.bootstrap" 2>/dev/null
+    chmod 600 "$ETC/wizard.bootstrap" 2>/dev/null || true
+  else
+    rm -f "$TMP" 2>/dev/null || true
+  fi
+fi
+
+# 统一校准目录与配置文件属主，避免 root 创建的 0600 文件导致包用户 fnlogs 读取失败回退默认配置
+chown fnlogs:fnlogs "$ETC" "$VAR" 2>/dev/null || true
+chmod 750 "$ETC" "$VAR" 2>/dev/null || true
+for f in "$ETC/config.json" "$ETC/wizard.bootstrap" "$ETC/direct_auth.bootstrap" "$ETC/archive_mode.bootstrap"; do
+  if [ -f "$f" ]; then
+    chown fnlogs:fnlogs "$f" 2>/dev/null || true
+    chmod 600 "$f" 2>/dev/null || true
+  fi
+done
 exit 0

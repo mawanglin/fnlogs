@@ -8,12 +8,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const appVersion = "1.7.8-cob.3"
+const appVersion = "1.7.8-cob.4"
 
 // Config 持久化在 TRIM_PKGETC/config.json，修改后立即生效（监听端口会热重建）。
 type Config struct {
@@ -428,6 +429,51 @@ func newToken() string {
 	return hex.EncodeToString(b)
 }
 
+// applyWizardBootstrap 读取安装向导写入的一次性引导文件（wizard.bootstrap），
+// 将端口、保留天数、归档模式、直连账密安全合并进配置（兼容全新安装与保留数据重装），并删除引导文件。
+func applyWizardBootstrap(cfg *Config) {
+	p := filepath.Join(etcDir, "wizard.bootstrap")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	_ = os.Remove(p)
+	var webUser, webPass string
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimRight(line, "\r")
+		switch {
+		case strings.HasPrefix(line, "syslog_port="):
+			if port, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "syslog_port="))); err == nil && port >= 1024 && port <= 65535 {
+				cfg.SyslogPort = port
+			}
+		case strings.HasPrefix(line, "retention_days="):
+			if days, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "retention_days="))); err == nil && days >= 1 && days <= 3650 {
+				cfg.RetentionDays = days
+			}
+		case strings.HasPrefix(line, "archive_mode="):
+			mode := strings.TrimSpace(strings.TrimPrefix(line, "archive_mode="))
+			switch mode {
+			case "share", "authorized", "appdata":
+				if cfg.ArchiveMode != mode {
+					cfg.ArchiveDir = ""
+				}
+				cfg.ArchiveMode = mode
+			}
+		case strings.HasPrefix(line, "web_user="):
+			webUser = strings.TrimPrefix(line, "web_user=")
+		case strings.HasPrefix(line, "web_pass="):
+			webPass = strings.TrimPrefix(line, "web_pass=")
+		}
+	}
+	if webUser != "" {
+		cfg.WebUser = normalizeWebUser(webUser)
+	}
+	if len(webPass) >= 8 && len(webPass) <= 128 {
+		cfg.WebPass = webPass
+		cfg.WebPassAuto = false
+	}
+}
+
 // applyArchiveModeBootstrap 读取应用设置向导（wizard/config）写入的一次性归档位置引导文件。
 func applyArchiveModeBootstrap(cfg *Config) {
 	p := filepath.Join(etcDir, "archive_mode.bootstrap")
@@ -531,10 +577,13 @@ func loadCfg() {
 			}
 			cfg = defaultCfg()
 		}
+	} else if !os.IsNotExist(err) {
+		log.Printf("警告：读取配置文件 %s 失败（%v），将使用默认配置", cfgFile, err)
 	}
 	// 密钥类字段在磁盘上是 enc:v1: 密文；兼容旧明文并在保存时自动加密
 	decryptCfgSecrets(&cfg)
-	// 安装/升级向导收集的直连账密与归档位置（一次性引导文件）优先写入
+	// 安装/升级/配置向导写入的一次性引导文件优先合并进配置
+	applyWizardBootstrap(&cfg)
 	applyDirectAuthBootstrap(&cfg)
 	applyArchiveModeBootstrap(&cfg)
 	cfg.WebUser = normalizeWebUser(cfg.WebUser)

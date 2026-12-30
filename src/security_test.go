@@ -320,3 +320,39 @@ func TestShareFolderArchiveModeAndFSBrowse(t *testing.T) {
 		t.Fatalf("expected 403 for outsideDir, got %d: %s", rec3.Code, rec3.Body.String())
 	}
 }
+
+func TestWizardBootstrapApplyAndMerge(t *testing.T) {
+	setupTestEnv(t)
+
+	// 场景 1：全新安装通过 wizard.bootstrap 设置保留 90 天、端口 5515、归档模式 authorized 与直连账密
+	boot := filepath.Join(etcDir, "wizard.bootstrap")
+	if err := os.WriteFile(boot, []byte("syslog_port=5515\nretention_days=90\narchive_mode=authorized\nweb_user=cob\nweb_pass=SecretPass99\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loadCfg()
+	cfg := getCfg()
+	if cfg.RetentionDays != 90 || cfg.SyslogPort != 5515 || cfg.ArchiveMode != "authorized" || cfg.WebUser != "cob" || cfg.WebPass != "SecretPass99" || cfg.WebPassAuto {
+		t.Fatalf("unexpected cfg after fresh wizard bootstrap: %+v", cfg)
+	}
+	if _, err := os.Stat(boot); !os.IsNotExist(err) {
+		t.Fatalf("expected wizard.bootstrap to be removed after consumption")
+	}
+
+	// 场景 2：保留数据重装时已有 config.json（含 AI 配置与旧 30 天），新向导改为 180 天应合并生效且不丢 AI 配置
+	cfg.RetentionDays = 30
+	cfg.AIModel = "deepseek-chat"
+	if err := setCfg(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(boot, []byte("retention_days=180\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loadCfg()
+	cfg2 := getCfg()
+	if cfg2.RetentionDays != 180 {
+		t.Fatalf("expected retention_days=180 after reinstall wizard merge, got %d", cfg2.RetentionDays)
+	}
+	if cfg2.AIModel != "deepseek-chat" {
+		t.Fatalf("expected existing AIModel preserved, got %q", cfg2.AIModel)
+	}
+}
