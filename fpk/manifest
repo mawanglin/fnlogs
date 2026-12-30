@@ -1,5 +1,5 @@
 appname=fnlogs
-version=1.7.8-cob.4
+version=1.7.8-cob.5
 display_name=日志中心
 desc=飞牛原生「设备日志中心」：把这台 NAS 变成局域网里的 syslog 服务器，集中接收路由器、交换机、AP、摄像头、Linux 主机等外部设备的日志，长期归档并按天/按容量自动清理。内置全文检索（含中文子串）、按设备与级别筛选、实时日志流、设备自动发现与别名、关键词告警（Webhook/企业微信/钉钉/飞书/邮件）与 CSV 导出。除标准 syslog（UDP/TCP，RFC 3164 与 RFC 5424）外，还支持 HTTP 写入与共享目录日志文件监视，不需要在设备上装 agent。
 source=thirdparty
@@ -17,4 +17,4 @@ checkport=false
 ctl_stop=true
 disable_authorization_path=false
 
-changelog=1.7.8-cob.4 更新： 1. 修复安装向导设置保留天数（如 90 天）、端口、归档位置等参数后首次打开仍显示默认 30 天的问题：将向导参数收敛至 install_callback 写入一次性引导文件（wizard.bootstrap）并校准包用户 fnlogs 目录与文件属主，应用启动时安全合并进 config.json（同时兼容全新安装与卸载保留数据后重装）。 2. 继承 1.7.8-cob.3 的桌面与移动端界面交互全面重构（分区设置、底部导航、AI 双 Tab、批量问 AI、共享文件夹自动建 fnlogs 子目录）及全部安全与稳定性修复。基于上游 1.7.8-1131。
+changelog=1.7.8-cob.5 更新： 1. 升级版本号至 1.7.8-cob.5 以支持飞牛应用中心直接升级安装。 2. 继承 1.7.8-cob.4 的安装向导参数引导修复（保留天数、端口、归档位置与属主校准）、1.7.8-cob.3 的桌面与移动端界面交互全面重构（分区设置、底部导航、AI 双 Tab、批量问 AI、共享文件夹自动建 fnlogs 子目录）及全部安全与稳定性修复。基于上游 1.7.8-1131。

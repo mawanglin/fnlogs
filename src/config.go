@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.7.8-cob.4"
+const appVersion = "1.7.8-cob.5"
 
 // Config 持久化在 TRIM_PKGETC/config.json，修改后立即生效（监听端口会热重建）。
 type Config struct {
