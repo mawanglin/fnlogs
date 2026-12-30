@@ -4,13 +4,13 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "日志中心会在这台飞牛上监听 syslog 端口。应用以普通用户（非 root）运行，无法绑定 1024 以下端口，所以默认用 5514：在路由器/设备上把 syslog 目标端口填成这里设置的值即可。"
+        "helpText": "日志中心会在这台飞牛上监听 syslog 端口。应用以普通用户（非 root）运行，无法绑定 1024 以下端口，默认使用 5515（避免与常见 5514 服务冲突）：在路由器/设备上把 syslog 目标端口填成这里设置的值即可。"
       },
       {
         "type": "text",
         "field": "wizard_port",
         "label": "Syslog 接收端口",
-        "initValue": "5514",
+        "initValue": "5515",
         "rules": [
           {
             "required": true,

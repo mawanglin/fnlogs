@@ -39,7 +39,7 @@ SQLite FTS5 的 `unicode61` 分词器对中文是"整段当一个词"，搜"状�
 ## 2. 功能
 
 **采集（不需要在设备上装 agent）**
-- Syslog **UDP** 与 **TCP**，默认 **5514**（应用以包用户运行，不占特权端口），可加附加端口
+- Syslog **UDP** 与 **TCP**，默认 **5515**（应用以包用户运行，不占特权端口，并避开常见 5514 冲突），可加附加端口
 - 同时兼容 **RFC 3164**（`<PRI>MMM dd HH:MM:SS host tag: msg`）、**RFC 5424**（含结构化数据）、以及无 PRI 的裸文本
 - TCP 支持两种分帧：**RFC 6587 octet-counting**（`<长度> <报文>`）与换行分帧，按首字节自动判别
 - **HTTP 写入** `POST /api/ingest`（JSON / 纯文本 / GET 查询参数），带 token 鉴权
@@ -72,7 +72,7 @@ SQLite FTS5 的 `unicode61` 分词器对中文是"整段当一个词"，搜"状�
   通知按标题 + 结构化字段（来源设备、可读时间、程序、内容、合并计数）渲染，不含「级别」字段；PushPlus 标题单独传且默认纯文本，正文不重复标题（目标填 JSON `{"token":"...","template":"html"}` 可切换 HTML 卡片）。CPU 使用率告警自动附加当前占用 Top3 进程（进程名 + CPU%，实时读 `/proc`）。
   DHCP syslog（dnsmasq / udhcp）会转写为可读中文短句（兼容仅含 MAC 的 `DHCPDISCOVER` 与不同字段顺序），原文保留在 `raw_msg`。
 - 设置：端口/Token/保留策略在线改，改完热生效（监听器重建，不重启应用）
-- **IPv6 监听（默认关闭）**：Web 8622/TCP 与 syslog 5514/TCP、UDP（及附加端口）默认**只监听 IPv4 `0.0.0.0`**，
+- **IPv6 监听（默认关闭）**：Web 8622/TCP 与 syslog 5515/TCP、UDP（及附加端口）默认**只监听 IPv4 `0.0.0.0`**，
   不绑定任何 IPv6 地址（用显式 `tcp4`/`udp4`，避免 Go 把 `0.0.0.0` 变成 `[::]` 双栈监听而暴露到公网 IPv6）。
   设置 → 采集通道里的「允许 IPv6 监听」由用户主动开启后才额外监听 `[::]`（Web 为 `tcp6`，syslog 为双栈），
   界面会明确提示公网暴露风险；不需要 IPv6 访问/采集时保持关闭即可。
@@ -134,7 +134,7 @@ SQLite FTS5 的 `unicode61` 分词器对中文是"整段当一个词"，搜"状�
 ## 3. 数据流
 
 ```
-设备 ──UDP/TCP:5514─┐
+设备 ──UDP/TCP:5515─┐
 设备 ──HTTP/ingest──┤
 共享目录文件 ─tail──┴─→ 解析(RFC3164/5424) ─→ Entry
                                               │
@@ -204,14 +204,14 @@ fnlogs/
 **OpenWrt**
 ```sh
 uci set system.@system[0].log_ip='<NAS IP>'
-uci set system.@system[0].log_port='5514'
+uci set system.@system[0].log_port='5515'
 uci set system.@system[0].log_proto='udp'   # 或 tcp
 uci commit system && /etc/init.d/log restart
 ```
 
 **Linux（rsyslog）**
 ```sh
-echo '*.* @<NAS IP>:5514' > /etc/rsyslog.d/90-fnlogs.conf
+echo '*.* @<NAS IP>:5515' > /etc/rsyslog.d/90-fnlogs.conf
 systemctl restart rsyslog
 ```
 
@@ -226,7 +226,7 @@ Token 在「设置 → 采集通道」里，可一键重置。
 **Docker**
 ```sh
 docker run --log-driver=syslog \
-  --log-opt syslog-address=udp://<NAS IP>:5514 \
+  --log-opt syslog-address=udp://<NAS IP>:5515 \
   --log-opt tag="{{.Name}}" your-image
 ```
 
@@ -323,7 +323,7 @@ syslog 报文里没有序列号，能用的身份线索只有「主机名 + 源 
 
 ## 9. 已知限制 / 下一步
 
-- **不再使用 root**：`config/privilege` 为 `run-as: package`，进程以包用户 `fnlogs` 运行；因此不能绑定 1024 以下端口，默认 **5514**，端口低于 1024 会被自动拉回 5514。
+- **不再使用 root**：`config/privilege` 为 `run-as: package`，进程以包用户 `fnlogs` 运行；因此不能绑定 1024 以下端口，默认 **5515**，端口低于 1024 会被自动拉回 5515。
 - **TLS syslog（RFC 5425）未做**：证书管理对家用场景收益不高，暂用内网明文 + 网段隔离。
 - **删除明细日志按设备/全部两种粒度**，暂不支持"按时间区间删除指定关键词"。
 - **下载必须用 `window.open`，不能用 `location.href`**：飞牛桌面用 iframe 承载应用，

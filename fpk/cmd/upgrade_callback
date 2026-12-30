@@ -1,5 +1,5 @@
 #!/bin/bash
-# 升级后：重新校准执行位、若回调携带向导参数则落盘，并统一校准目录与配置文件属主
+# 升级后：重新校准执行位、若回调携带向导参数则落盘；若旧默认 5514 端口正被其他服务占用则平滑迁移至 5515，并统一校准目录与配置文件属主
 set -u
 APPNAME="${TRIM_APPNAME:-fnlogs}"
 APPDEST="${TRIM_APPDEST:-/var/apps/$APPNAME/target}"
@@ -20,6 +20,16 @@ if [ -n "${wizard_web_user:-}" ] || [ -n "${wizard_web_pass:-}" ]; then
     umask 077
     printf 'user=%s\npass=%s\n' "$U" "$P" > "$ETC/direct_auth.bootstrap.tmp" 2>/dev/null && \
       mv -f "$ETC/direct_auth.bootstrap.tmp" "$ETC/direct_auth.bootstrap" 2>/dev/null
+  fi
+fi
+
+# 旧版默认端口为 5514；升级阶段 fnlogs 进程已停止，若此时 5514 仍被其他服务（如 ipsense）占用且配置还是 5514，自动迁移到 5515
+if [ -f "$ETC/config.json" ] && grep -Eq '"syslog_port"[[:space:]]*:[[:space:]]*5514([,[:space:]]|$)' "$ETC/config.json" 2>/dev/null; then
+  if command -v ss >/dev/null 2>&1 && ss -tuln 2>/dev/null | grep -Eq '[:.]5514([[:space:]]|$)'; then
+    if [ ! -f "$ETC/wizard.bootstrap" ] || ! grep -q '^syslog_port=' "$ETC/wizard.bootstrap" 2>/dev/null; then
+      umask 077
+      printf 'syslog_port=5515\n' >> "$ETC/wizard.bootstrap" 2>/dev/null || true
+    fi
   fi
 fi
 

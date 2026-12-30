@@ -2552,7 +2552,7 @@ async function refreshSideStatus() {
 function renderIngestCode() {
   const c = state.cfg || {};
   const host = location.hostname || '192.168.1.10';
-  const port = c.syslog_port || 5514;
+  const port = c.syslog_port || 5515;
   const webPort = location.port || 8622;
   const token = $('#cfToken').readOnly ? '<Token>' : ($('#cfToken').value || '<Token>');
   const code = {
@@ -2611,7 +2611,7 @@ async function saveConfig() {
   const prev = state.cfg || {};
   const clearedWebPass = state.clearWebPass === true;
   const c = Object.assign({}, state.cfg, {
-    syslog_port: Number($('#cfPort').value) || 5514,
+    syslog_port: Number($('#cfPort').value) || 5515,
     extra_ports: $('#cfExtra').value.split(',').map(s => Number(s.trim())).filter(n => n >= 1024 && n < 65536),
     syslog_udp: $('#cfUDP').checked,
     syslog_tcp: $('#cfTCP').checked,

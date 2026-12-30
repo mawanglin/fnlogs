@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.7.8-cob.5"
+const appVersion = "1.7.8-cob.6"
 
 // Config 持久化在 TRIM_PKGETC/config.json，修改后立即生效（监听端口会热重建）。
 type Config struct {
@@ -110,8 +110,8 @@ func defaultCfg() Config {
 	return Config{
 		SyslogUDP:     true,
 		SyslogTCP:     true,
-		// 非 root 运行无法绑定 <1024 的特权端口，默认用 5514（路由器端可改）
-		SyslogPort:    5514,
+		// 非 root 运行无法绑定 <1024 的特权端口，默认用 5515（避开常见 5514 冲突，路由器端可改）
+		SyslogPort:    5515,
 		ExtraPorts:    []int{},
 		HTTPIngest:    true,
 		IngestToken:   newToken(),
@@ -138,10 +138,10 @@ const minUnprivPort = 1024
 
 // normalizePorts 把非法/特权端口拉回安全范围。
 // 应用以包用户（非 root）运行，绑定 514 这类特权端口会直接失败，
-// 所以这里统一兜底到 5514，避免用户填 514 后整条采集链路都起不来。
+// 所以这里统一兜底到 5515，避免用户填 514 后整条采集链路都起不来。
 func normalizePorts(c *Config) {
 	if c.SyslogPort < minUnprivPort || c.SyslogPort > 65535 {
-		c.SyslogPort = 5514
+		c.SyslogPort = 5515
 	}
 	out := make([]int, 0, len(c.ExtraPorts))
 	seen := map[int]bool{c.SyslogPort: true}
