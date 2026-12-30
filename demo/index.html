@@ -2001,11 +2001,20 @@ function filteredLogs() {
   }).sort((a, b) => b.ts - a.ts);
 }
 function hi(msg, q) {
-  let out = esc(msg);
-  if (!q) return out;
-  q.split(/\s+/).filter(Boolean).slice(0, 4).forEach(t => {
-    try { out = out.replace(new RegExp('(' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi'), '<mark>$1</mark>'); } catch (e) {}
-  });
+  const raw = String(msg == null ? '' : msg);
+  if (!q) return esc(raw);
+  const terms = q.split(/\s+/).filter(Boolean).slice(0, 4);
+  if (!terms.length) return esc(raw);
+  terms.sort((a, b) => b.length - a.length);
+  const re = new RegExp('(' + terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
+  let out = '', last = 0, m;
+  while ((m = re.exec(raw)) !== null) {
+    if (m.index > last) out += esc(raw.slice(last, m.index));
+    out += '<mark>' + esc(m[0]) + '</mark>';
+    last = m.index + m[0].length;
+    if (m[0].length === 0) re.lastIndex++;
+  }
+  if (last < raw.length) out += esc(raw.slice(last));
   return out;
 }
 function runSearch() {

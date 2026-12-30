@@ -2,6 +2,7 @@ package main
 
 import (
 	"sync"
+	"sync/atomic"
 )
 
 // Hub 把新到的日志广播给所有「实时」订阅者。
@@ -15,7 +16,7 @@ type Hub struct {
 type subscriber struct {
 	ch      chan Entry
 	match   func(Entry) bool
-	dropped int64
+	dropped atomic.Int64
 }
 
 func NewHub() *Hub {
@@ -51,7 +52,7 @@ func (h *Hub) Publish(e Entry) {
 		select {
 		case sub.ch <- e:
 		default:
-			sub.dropped++
+			sub.dropped.Add(1)
 		}
 	}
 }

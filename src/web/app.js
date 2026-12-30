@@ -8,15 +8,30 @@ const state = {
   view: 'overview',
   range: '24h',
   devices: [],
+  devByKey: new Map(),
+  devByHost: new Map(),
+  devByIP: new Map(),
   cfg: null,
   livePaused: false,
   es: null,
+  sseRetryTimer: null,
+  sseFailCount: 0,
   pollTimer: null,
+  pollBusy: false,
+  liveGen: 0,
+  liveBuf: [],
+  liveRaf: 0,
   lastLiveId: 0,
   liveCount: 0,
   searchOffset: 0,
   searchQS: '',
+  searchGen: 0,
+  searchLoading: false,
   overviewTimer: null,
+  overviewGen: 0,
+  reportGen: 0,
+  chatLogGen: 0,
+  statusTimer: null,
   ingTab: 'openwrt',
   clearAIKey: false,
   clearWebPass: false,
@@ -27,8 +42,18 @@ const state = {
   alerts: [],
   openedLogId: null,
   archFiles: [],
-  archShowAll: false,
 };
+
+function rebuildDeviceIndex() {
+  state.devByKey = new Map();
+  state.devByHost = new Map();
+  state.devByIP = new Map();
+  for (const d of state.devices || []) {
+    if (d.key) state.devByKey.set(d.key, d);
+    if (d.host && !state.devByHost.has(d.host)) state.devByHost.set(d.host, d);
+    if (d.ip && !state.devByIP.has(d.ip)) state.devByIP.set(d.ip, d);
+  }
+}
 
 const SEV = ['紧急', '警报', '严重', '错误', '警告', '通知', '信息', '调试'];
 const SEV_SHORT = ['emerg', 'alert', 'crit', 'err', 'warn', 'notice', 'info', 'debug'];
@@ -49,7 +74,7 @@ const TITLES = {
 /* ---------------- 基础工具 ---------------- */
 
 async function api(path, body, method) {
-  const opt = { headers: {} };
+  const opt = { headers: { 'X-Requested-With': 'fnlogs' } };
   if (body !== undefined) {
     opt.method = method || 'POST';
     opt.headers['Content-Type'] = 'application/json';
@@ -292,6 +317,7 @@ function onTrendHover(ev) {
   const wr = wrap.getBoundingClientRect();
   const px = r.left - wr.left + (p.x / g.W) * r.width;
   const py = r.top - wr.top + (p.y / g.H) * r.height;
+  const pey = r.top - wr.top + (pe.y / g.H) * r.height;
   const hg = $('#trendHover');
   if (hg) {
     const ln = $('#trendHoverLine'), dot = $('#trendHoverDot'), edot = $('#trendHoverErr');
@@ -312,8 +338,10 @@ function onTrendHover(ev) {
   tip.classList.add('on');
   const tw = tip.offsetWidth, th = tip.offsetHeight;
   const left = Math.min(Math.max(px, tw / 2 + 4), wr.width - tw / 2 - 4);
-  let top = Math.min(py, pe.y) - 12;
-  if (top - th < 2) top = Math.max(py, pe.y) + th + 18;
+  const minY = g.hasErr ? Math.min(py, pey) : py;
+  const maxY = g.hasErr ? Math.max(py, pey) : py;
+  let top = minY - 12;
+  if (top - th < 2) top = maxY + th + 18;
   tip.style.left = left.toFixed(1) + 'px';
   tip.style.top = top.toFixed(1) + 'px';
 }
@@ -389,7 +417,7 @@ function renderDonut(severity, animate) {
 }
 
 function shortHost(h) {
-  const d = state.devices.find(x => (x.key || x.host) === h || x.host === h);
+  const d = state.devByKey.get(h) || state.devByHost.get(h);
   return d && d.alias ? d.alias : (h || '—');
 }
 
@@ -426,8 +454,11 @@ function renderAlertMini(recent) {
 
 async function loadOverview(first) {
   clearInterval(state.overviewTimer);
+  state.overviewTimer = null;
+  const gen = ++state.overviewGen;
   try {
     const o = await api('overview');
+    if (gen !== state.overviewGen) return;
     $('#heroGreet').textContent = greeting();
     $('#heroLast24').textContent = fmtInt(o.last24);
     $('#heroTime').textContent = '刚刚';
@@ -458,9 +489,12 @@ async function loadOverview(first) {
     renderAlertMini(o.recent || []);
     if (first) refreshDeviceOptions();
   } catch (e) {
+    if (gen !== state.overviewGen) return;
     toast('加载概览失败：' + e.message, true);
   }
-  state.overviewTimer = setInterval(() => { if (state.view === 'overview' && !document.hidden) loadOverview(false); }, 15000);
+  if (gen === state.overviewGen && state.view === 'overview') {
+    state.overviewTimer = setInterval(() => { if (state.view === 'overview' && !document.hidden) loadOverview(false); }, 15000);
+  }
 }
 
 /* ---------------- 单框下拉（显示 + 下拉合一，只能从已有项里选，可多选） ---------------- */
@@ -475,7 +509,7 @@ function initCombo(id, onChange) {
   const multi = wrap.dataset.multi === '1';
   const c = {
     items: [],
-    value: '',
+    curVal: '',
     sel: [],
     multi,
     placeholder: wrap.dataset.placeholder || '',
@@ -489,10 +523,10 @@ function initCombo(id, onChange) {
         if (arr.includes('')) arr = [''];
         if (!arr.length && hasEmpty) arr = [''];
         c.sel = arr;
-        c.value = arr.length === 1 ? arr[0] : '';
+        c.curVal = arr.length === 1 ? arr[0] : '';
       } else {
-        if (val !== undefined) c.value = Array.isArray(val) ? (val[0] || '') : (val || '');
-        if (!c.items.some(x => x.value === c.value)) c.value = '';
+        if (val !== undefined) c.curVal = Array.isArray(val) ? (val[0] || '') : (val || '');
+        if (!c.items.some(x => x.value === c.curVal)) c.curVal = '';
       }
       c.render();
     },
@@ -501,19 +535,19 @@ function initCombo(id, onChange) {
         c.setItems(c.items, v);
       } else {
         v = v || '';
-        c.value = c.items.some(x => x.value === v) ? v : '';
+        c.curVal = c.items.some(x => x.value === v) ? v : '';
         c.render();
       }
       if (!silent && onChange) onChange(c.values());
     },
-    values() { return multi ? c.sel.slice() : (c.value ? [c.value] : []); },
-    value() { return multi ? (c.sel.length ? c.sel[0] : '') : c.value; },
+    values() { return multi ? c.sel.slice() : (c.curVal ? [c.curVal] : []); },
+    value() { return multi ? (c.sel.length ? c.sel[0] : '') : c.curVal; },
     label() {
       const vals = c.values();
       return vals.map(v => (c.items.find(x => x.value === v) || {}).label).filter(Boolean).join('、');
     },
     render() {
-      const cur = multi ? null : c.items.find(x => x.value === c.value);
+      const cur = multi ? null : c.items.find(x => x.value === c.curVal);
       if (multi) {
         const labels = c.sel.map(v => (c.items.find(x => x.value === v) || {}).label).filter(Boolean);
         input.value = labels.join('、');
@@ -525,7 +559,7 @@ function initCombo(id, onChange) {
         wrap.classList.toggle('has-value', !!cur);
       }
       input.placeholder = c.placeholder;
-      const isOn = v => multi ? c.sel.includes(v) : v === c.value;
+      const isOn = v => multi ? c.sel.includes(v) : v === c.curVal;
       list.innerHTML = c.items.length ? c.items.map(x => multi
         ? `<div class="combo-opt${isOn(x.value) ? ' on' : ''}${x.value === '' ? ' empty' : ''}" role="option" data-combo-val="${esc(x.value)}"><i class="combo-ck"></i><span>${esc(x.label)}</span></div>`
         : `<div class="combo-opt${isOn(x.value) ? ' on' : ''}${x.value === '' ? ' empty' : ''}" role="option" data-combo-val="${esc(x.value)}">${esc(x.label)}</div>`).join('')
@@ -546,7 +580,7 @@ function initCombo(id, onChange) {
         else c.sel.push(v);
         if (!c.sel.length && c.items.some(x => x.value === '')) c.sel = [''];
       }
-      c.value = c.sel.length === 1 ? c.sel[0] : '';
+      c.curVal = c.sel.length === 1 ? c.sel[0] : '';
       c.render();
       if (onChange) onChange(c.values());
     },
@@ -590,6 +624,7 @@ async function refreshDeviceOptions() {
   try {
     const d = await api('devices');
     state.devices = d.devices || [];
+    rebuildDeviceIndex();
   } catch (e) { return; }
   if ($('#sideDevCount')) $('#sideDevCount').textContent = state.devices.length;
   // 同名不同 IP 的设备会有多个 key，下拉里把 IP 也带上，避免看起来重复
@@ -645,14 +680,17 @@ function updateLiveCount() {
 
 async function startLive() {
   stopLive();
+  const gen = ++state.liveGen;
   const feed = $('#liveFeed');
   feed.innerHTML = '';
   state.liveCount = 0;
+  state.sseFailCount = 0;
   updateLiveCount();
   const qs = liveQS();
   // 先铺一层最近的日志，避免白屏
   try {
     const r = await api('logs?range=1h&limit=80&' + qs);
+    if (gen !== state.liveGen || state.view !== 'live') return;
     const rows = r.logs || [];
     feed.innerHTML = rows.map(liveRowHtml).join('');
     state.liveCount = rows.length;
@@ -662,56 +700,93 @@ async function startLive() {
     }
     updateLiveCount();
   } catch (e) { /* 忽略 */ }
-  if (state.livePaused) return;
-  connectSSE(qs);
+  if (gen !== state.liveGen || state.view !== 'live' || state.livePaused) return;
+  connectSSE(qs, gen);
 }
 
-function connectSSE(qs) {
+function connectSSE(qs, gen) {
+  if (gen !== state.liveGen || state.view !== 'live' || state.livePaused) return;
   const es = new EventSource('api/tail?' + qs);
   state.es = es;
-  let got = false;
+  es.onopen = () => {
+    if (state.es !== es) return;
+    state.sseFailCount = 0;
+    stopPolling();
+    if ($('#liveRate')) $('#liveRate').textContent = 'SSE 实时推送中';
+  };
   es.onmessage = ev => {
-    got = true;
+    if (gen !== state.liveGen) return;
     try { appendLive(JSON.parse(ev.data)); } catch (e) { /* ignore */ }
   };
   es.onerror = () => {
     es.close();
     if (state.es === es) state.es = null;
-    if (!got && !state.livePaused) startPolling(qs);
+    if (gen !== state.liveGen || state.view !== 'live' || state.livePaused) return;
+    state.sseFailCount++;
+    // 断线期间立即切轮询兜底不漏日志，同时指数退避重连 SSE（最多重试 5 次后保持轮询）
+    startPolling(qs, gen);
+    if (state.sseFailCount <= 5) {
+      const delay = Math.min(16000, 2000 * Math.pow(2, state.sseFailCount - 1));
+      if ($('#liveRate')) $('#liveRate').textContent = `连接中断，已降级轮询（${Math.round(delay / 1000)}s 后重试 SSE）`;
+      clearTimeout(state.sseRetryTimer);
+      state.sseRetryTimer = setTimeout(() => connectSSE(qs, gen), delay);
+    } else {
+      if ($('#liveRate')) $('#liveRate').textContent = '轮询模式（2.5s）';
+    }
   };
 }
 
-function startPolling(qs) {
-  stopPolling();
+function startPolling(qs, gen) {
+  if (state.pollTimer) return;
   state.pollTimer = setInterval(async () => {
-    if (state.livePaused) return;
+    if (state.livePaused || state.pollBusy || gen !== state.liveGen || state.view !== 'live') return;
+    state.pollBusy = true;
     try {
       const r = await api('logs/since?id=' + state.lastLiveId + '&limit=200&' + qs);
+      if (gen !== state.liveGen) return;
       (r.logs || []).forEach(e => appendLive(e));
     } catch (e) { /* ignore */ }
+    finally { state.pollBusy = false; }
   }, 2500);
 }
 
 function stopPolling() {
   clearInterval(state.pollTimer);
   state.pollTimer = null;
+  state.pollBusy = false;
 }
 
 function stopLive() {
+  state.liveGen++;
+  clearTimeout(state.sseRetryTimer);
+  state.sseRetryTimer = null;
   if (state.es) { state.es.close(); state.es = null; }
+  if (state.liveRaf) { cancelAnimationFrame(state.liveRaf); state.liveRaf = 0; }
+  state.liveBuf = [];
   stopPolling();
+}
+
+function flushLiveBuf() {
+  state.liveRaf = 0;
+  const feed = $('#liveFeed');
+  if (!feed || !state.liveBuf.length) { state.liveBuf = []; return; }
+  const items = state.liveBuf.splice(0, state.liveBuf.length);
+  // 最新条目置顶，按逆序拼 HTML 一次插入减少重排
+  let html = '';
+  for (let i = items.length - 1; i >= 0; i--) html += liveRowHtml(items[i]);
+  feed.insertAdjacentHTML('afterbegin', html);
+  while (feed.children.length > 600) feed.lastElementChild.remove();
+  updateLiveCount();
 }
 
 function appendLive(e, silent) {
   if (!e || state.livePaused) return;
   if (e.id && e.id <= state.lastLiveId && !silent) return;
   if (e.id) state.lastLiveId = Math.max(state.lastLiveId, e.id);
-  const feed = $('#liveFeed');
-  if (!feed) return;
-  feed.insertAdjacentHTML('afterbegin', liveRowHtml(e));
   state.liveCount++;
-  while (feed.children.length > 600) feed.lastElementChild.remove();
-  updateLiveCount();
+  state.liveBuf.push(e);
+  if (state.liveBuf.length > 600) state.liveBuf.splice(0, state.liveBuf.length - 600);
+  if (!state.liveRaf) state.liveRaf = requestAnimationFrame(flushLiveBuf);
 }
 
 /* ---------------- 搜索 ---------------- */
@@ -729,28 +804,34 @@ function searchQS() {
   return p.toString();
 }
 
+// 单遍高亮：先在原始文本上分词匹配，再对片段分别转义，绝不破坏 <mark> 标签或 HTML 实体
 function highlight(msg, q) {
-  let out = esc(msg);
-  if (!q) return out;
+  const raw = String(msg == null ? '' : msg);
+  if (!q) return esc(raw);
   const terms = q.split(/\s+/).filter(t => t && !/[|()[\].*+?^$]/.test(t)).slice(0, 6);
+  if (!terms.length) return esc(raw);
   terms.sort((a, b) => b.length - a.length);
-  for (const t of terms) {
-    const re = new RegExp('(' + esc(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi');
-    out = out.replace(re, '<mark>$1</mark>');
+  const re = new RegExp('(' + terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
+  let out = '', last = 0, m;
+  while ((m = re.exec(raw)) !== null) {
+    if (m.index > last) out += esc(raw.slice(last, m.index));
+    out += '<mark>' + esc(m[0]) + '</mark>';
+    last = m.index + m[0].length;
+    if (m[0].length === 0) re.lastIndex++;
   }
+  if (last < raw.length) out += esc(raw.slice(last));
   return out;
 }
 
 function logDevInfo(e) {
   const key = e.host || e.ip || '';
-  const d = state.devices.find(x => (x.key || x.host) === key || x.host === e.host || (x.ip && x.ip === e.ip));
+  const d = state.devByKey.get(key) || (e.host && state.devByHost.get(e.host)) || (e.ip && state.devByIP.get(e.ip)) || null;
   const name = d ? (d.alias || d.host) : (e.host || e.ip || '—');
   return { name, key: d ? (d.key || d.host) : key, muted: !!(d && d.muted) };
 }
 
 function logDetailHtml(e) {
   const dv = logDevInfo(e);
-  const rawText = `时间：${new Date(e.ts).toLocaleString('zh-CN')}\n主机：${e.host || '—'}    IP：${e.ip || '—'}\n程序：${e.app || '—'}\n级别：${SEV[e.severity] || e.severity}    设施：${FAC[e.facility] || e.facility}    通道：${e.proto || '—'}\n\n${e.msg || ''}${e.raw ? '\n\n原始报文：\n' + e.raw : ''}`;
   return `<div class="log-detail">
     <div class="log-detail-grid">
       <div class="log-kv">设备<b>${esc(dv.name)}（${esc(e.host || '—')}）</b></div>
@@ -767,6 +848,9 @@ function logDetailHtml(e) {
 }
 
 async function doSearch(reset) {
+  if (!reset && state.searchLoading) return;
+  const gen = ++state.searchGen;
+  state.searchLoading = true;
   if (reset) {
     state.searchOffset = 0;
     state.openedLogId = null;
@@ -776,6 +860,7 @@ async function doSearch(reset) {
   const qs = state.searchQS + '&limit=100&offset=' + state.searchOffset;
   try {
     const r = await api('logs?' + qs);
+    if (gen !== state.searchGen) return;
     const list = $('#searchList');
     if (reset) list.innerHTML = '';
     if (!r.logs || !r.logs.length) {
@@ -835,8 +920,11 @@ async function doSearch(reset) {
     $('#searchCount').textContent = `已显示 ${fmtInt(shown)} 条${r.has_more ? '（还有更多）' : ''}${qLabel}`;
     $('#sMore').style.display = r.has_more ? '' : 'none';
   } catch (e) {
+    if (gen !== state.searchGen) return;
     toast('搜索失败：' + e.message, true);
     if (reset) $('#searchList').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  } finally {
+    if (gen === state.searchGen) state.searchLoading = false;
   }
 }
 
@@ -874,7 +962,7 @@ function guessDeviceIcon(d) {
 }
 function deviceIconHtml(d, idx) {
   const ic = String((d && d.icon) || '');
-  if (ic.startsWith('data:image/')) return `<img src="${esc(ic)}" alt="">`;
+  if (/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(ic)) return `<img src="${esc(ic)}" alt="">`;
   if (ic.startsWith('builtin:')) {
     const svg = DEV_ICON_SVG[ic.slice(8)];
     if (svg) return svg;
@@ -986,6 +1074,7 @@ async function loadDevices() {
   try {
     const d = await api('devices');
     state.devices = d.devices || [];
+    rebuildDeviceIndex();
     if ($('#sideDevCount')) $('#sideDevCount').textContent = state.devices.length;
     renderDevices();
     refreshDeviceOptions();
@@ -1171,27 +1260,29 @@ function renderRules(rules) {
   box.innerHTML = rules.map(x => {
     const kw = (x.keyword || '').trim().split(/\s+/).filter(Boolean);
     const ex = (x.exclude || '').trim().split(/\s+/).filter(Boolean);
-    return `<div class="card hover rule-card" data-rule-id="${x.id}">
+    const id = Number(x.id) || 0;
+    const sevLabel = SEV[x.sev_max] || String(x.sev_max);
+    return `<div class="card hover rule-card" data-rule-id="${id}">
       <div class="rule-head">
         <b>${esc(x.name)}</b>
         <span class="chip ${x.enabled ? 'teal' : ''}" style="margin-left:2px">${x.enabled ? '启用' : '停用'}</span>
-        <label class="switch" title="${x.enabled ? '点击停用' : '点击启用'}"><input type="checkbox" data-rule-on="${x.id}"${x.enabled ? ' checked' : ''}><span></span></label>
+        <label class="switch" title="${x.enabled ? '点击停用' : '点击启用'}"><input type="checkbox" data-rule-on="${id}"${x.enabled ? ' checked' : ''}><span></span></label>
       </div>
       <div class="rule-kw">
         ${kw.length ? kw.map(k => `<span class="kw-tag">${esc(k)}</span>`).join('') : '<span class="chip">关键词留空 · 全部推送</span>'}
         ${ex.length ? `<span style="color:var(--dim-2);font-size:10.5px;align-self:center;margin-left:3px">排除</span>` + ex.map(k => `<span class="kw-tag ex">${esc(k)}</span>`).join('') : ''}
       </div>
-      <div class="rule-desc">设备 <code>${esc(x.host || '全部设备')}</code> · 级别 ≤ <code>${SEV[x.sev_max] || x.sev_max}</code>
-        ${x.last_fire ? ` · 上次触发 ${fmtRel(x.last_fire)}（命中 ${x.last_count} 条）` : ''}</div>
+      <div class="rule-desc">设备 <code>${esc(x.host || '全部设备')}</code> · 级别 ≤ <code>${esc(sevLabel)}</code>
+        ${x.last_fire ? ` · 上次触发 ${fmtRel(x.last_fire)}（命中 ${fmtInt(x.last_count)} 条）` : ''}</div>
       <div class="rule-meta">
-        <span class="chip">合并 ${x.merge_sec || 60}s</span>
-        <span class="chip">冷却 ${Math.max(1, Math.round((x.cooldown || 300) / 60))}min</span>
+        <span class="chip">合并 ${Number(x.merge_sec) || 60}s</span>
+        <span class="chip">冷却 ${Math.max(1, Math.round((Number(x.cooldown) || 300) / 60))}min</span>
         <span class="chip teal">${esc(RULE_CH_LABEL[x.channel] || x.channel)}</span>
         <span class="spacer"></span>
-        <button class="btn ghost sm" data-act="edit" data-id="${x.id}" type="button">编辑</button>
-        <button class="btn ghost sm" data-act="test" data-id="${x.id}" type="button">测试</button>
-        <button class="btn ghost sm ai" data-act="ai" data-id="${x.id}" type="button">✦ AI</button>
-        <button class="btn danger-soft sm" data-act="del" data-id="${x.id}" type="button">删除</button>
+        <button class="btn ghost sm" data-act="edit" data-id="${id}" type="button">编辑</button>
+        <button class="btn ghost sm" data-act="test" data-id="${id}" type="button">测试</button>
+        <button class="btn ghost sm ai" data-act="ai" data-id="${id}" type="button">✦ AI</button>
+        <button class="btn danger-soft sm" data-act="del" data-id="${id}" type="button">删除</button>
       </div>
     </div>`;
   }).join('');
@@ -1241,7 +1332,7 @@ function openRuleModal(rule) {
           </select>
         </label>
         <label class="fld"><span>通知目标（随通道变化）</span>
-          <input type="text" id="rmTarget" value="${esc(r.target)}" placeholder="">
+          <input type="text" id="rmTarget" value="${esc(r.target || '')}" placeholder="" autocomplete="off">
           <span class="hint-tip" id="rmTargetHint"></span>
         </label>
       </div>
@@ -1252,8 +1343,16 @@ function openRuleModal(rule) {
       <button class="btn" id="rmSave" type="button">保存</button>
     </div>`;
   showMaskEl($('#mask'));
-  $('#rmCh').onchange = syncRuleTargetHint;
+  $('#rmCh').onchange = () => {
+    syncRuleTargetHint();
+    if (r.id && r.target_set && $('#rmCh').value === r.channel) {
+      $('#rmTarget').placeholder = `已设置（${r.target_masked || '••••••'}）留空=保持不变`;
+    }
+  };
   syncRuleTargetHint();
+  if (r.id && r.target_set) {
+    $('#rmTarget').placeholder = `已设置（${r.target_masked || '••••••'}）留空=保持不变`;
+  }
   $('#rmCancel').onclick = closeModal;
   $('#rmSave').onclick = async () => {
     const payload = {
@@ -1407,14 +1506,36 @@ const KIND_LABEL = { daily: '日报', weekly: '周报', alert: '告警分析', d
 const repKind = kind => KIND_LABEL[kind] || kind || '报告';
 const KIND_CLASS = { daily: 'daily', weekly: 'weekly', alert: 'alert', device: 'device', custom: 'custom' };
 
-/* 极简 Markdown 渲染（标题/列表/表格/代码/粗体/行内代码），先转义再拼，避免注入 */
+/* 极简 Markdown 渲染（标题/列表/表格/代码/粗体/行内代码/安全链接），完整转义引号并严格校验协议，杜绝 XSS */
 function mdToHtml(src) {
-  const esc0 = x => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const inline = x => x
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-  const lines = esc0(src || '').split('\n');
+  const safeHref = rawUrl => {
+    if (/&(?:quot|#39|lt|gt);/i.test(String(rawUrl || ''))) return '';
+    const clean = String(rawUrl || '').replace(/&amp;/g, '&').trim();
+    if (!/^https?:\/\/[^\s"'<>`]+$/i.test(clean)) return '';
+    try {
+      const u = new URL(clean);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+      return esc(u.href);
+    } catch (e) {
+      return '';
+    }
+  };
+  const inline = x => {
+    // 先提取安全链接为占位符，避免后续 code/strong 替换破坏 href 属性
+    const links = [];
+    let s = x.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s"'<>`]+)\)/g, (m, label, url) => {
+      const href = safeHref(url);
+      if (!href) return m;
+      const idx = links.push(`<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`) - 1;
+      return `\x00L${idx}\x00`;
+    });
+    s = s
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\x00L(\d+)\x00/g, (_, i) => links[Number(i)] || '');
+    return s;
+  };
+  const lines = esc(src || '').split('\n');
   let html = '', list = null, code = false, table = false;
   const closeList = () => { if (list) { html += `</${list}>`; list = null; } };
   const closeTable = () => { if (table) { html += '</tbody></table>'; table = false; } };
@@ -1543,11 +1664,13 @@ async function loadReports() {
 function closeReport() { hideMaskEl($('#reportMask')); }
 
 async function openReport(id) {
+  const gen = ++state.reportGen;
   const box = $('#reportModal');
   box.innerHTML = '<div class="empty">加载中…</div>';
   showMaskEl($('#reportMask'));
   try {
     const r = await api('reports?id=' + Number(id));
+    if (gen !== state.reportGen) return;
     const rep = r.report;
     const hasDisclaimer = (rep.content || '').includes('内容由AI审查');
     box.innerHTML = `
@@ -1560,6 +1683,7 @@ async function openReport(id) {
       <div class="content">${mdToHtml(rep.content || '')}${rep.ai_ok && !hasDisclaimer ? '<blockquote>内容由AI审查，仅供参考。</blockquote>' : ''}</div>`;
     $('#reportClose').onclick = closeReport;
   } catch (e) {
+    if (gen !== state.reportGen) return;
     box.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div><div class="actions"><button class="btn ghost" id="reportClose" type="button">关闭</button></div>`;
     $('#reportClose').onclick = closeReport;
   }
@@ -1912,7 +2036,7 @@ async function loadConfig() {
     const bad = Object.entries(st).filter(([, v]) => v !== '监听中');
     $('#ingStatus').innerHTML = bad.length
       ? `<span style="color:#ff8f9d">${bad.map(([k, v]) => esc(k + ' ' + v)).join('；')}</span>`
-      : `运行中：${running.join('、') || '未监听'}`;
+      : `运行中：${running.map(esc).join('、') || '未监听'}`;
     $('#cfAIEnable').checked = c.ai_enable !== false;
     initAIProviders();
     const savedBase = c.ai_base_url || '';
@@ -2044,8 +2168,9 @@ function openArchiveModal() {
 }
 
 async function onArchiveListClick(ev) {
+  const fromAll = !!ev.currentTarget && ev.currentTarget.id === 'allArchList';
   const open = ev.target.closest('[data-arch-open]');
-  if (open) { openArchive(open.dataset.archOpen); return; }
+  if (open) { openArchive(open.dataset.archOpen, fromAll); return; }
   const btn = ev.target.closest('[data-arch-del]');
   if (!btn) return;
   const name = btn.dataset.archDel;
@@ -2067,7 +2192,7 @@ async function loadArchive() {
   } catch (e) { $('#archHint').textContent = '读取归档失败：' + e.message; }
 }
 
-async function openArchive(name) {
+async function openArchive(name, fromAllModal) {
   const box = $('#modal');
   box.className = 'modal wide';
   box.innerHTML = `
@@ -2078,8 +2203,12 @@ async function openArchive(name) {
       <button class="btn" id="arGo" type="button">查询</button>
     </div>
     <div id="arList" class="list" style="max-height:52vh;overflow:auto"></div>
-    <div class="actions"><button class="btn ghost" id="arClose" type="button">关闭</button></div>`;
+    <div class="actions">
+      ${fromAllModal ? '<button class="btn ghost" id="arBack" type="button">返回全部归档</button>' : ''}
+      <button class="btn ghost" id="arClose" type="button">关闭</button>
+    </div>`;
   showMaskEl($('#mask'));
+  if ($('#arBack')) $('#arBack').onclick = openArchiveModal;
   $('#arClose').onclick = closeModal;
 
   const run = async () => {
@@ -2190,9 +2319,10 @@ docker run --log-driver=syslog \\
 
 async function saveConfig() {
   const prev = state.cfg || {};
+  const clearedWebPass = state.clearWebPass === true;
   const c = Object.assign({}, state.cfg, {
-    syslog_port: Number($('#cfPort').value) || 514,
-    extra_ports: $('#cfExtra').value.split(',').map(s => Number(s.trim())).filter(n => n > 0 && n < 65536),
+    syslog_port: Number($('#cfPort').value) || 5514,
+    extra_ports: $('#cfExtra').value.split(',').map(s => Number(s.trim())).filter(n => n >= 1024 && n < 65536),
     syslog_udp: $('#cfUDP').checked,
     syslog_tcp: $('#cfTCP').checked,
     http_ingest: $('#cfHTTP').checked,
@@ -2207,7 +2337,7 @@ async function saveConfig() {
     max_db_mb: Number($('#cfMax').value) || 8192,
     web_user: ($('#cfUser').value || '').trim() || 'admin',
     web_password: $('#cfPass').value,
-    clear_web_password: state.clearWebPass === true,
+    clear_web_password: clearedWebPass,
     clear_smtp_pass: state.clearSMTPPass === true,
     push_min_interval_sec: Number($('#cfPushInterval').value) || 5,
     smtp_host: $('#cfSMTPHost').value.trim(),
@@ -2245,7 +2375,7 @@ async function saveConfig() {
     const userNow = ($('#cfUser').value || '').trim() || 'admin';
     const directNow = $('#cfWebDirect') ? $('#cfWebDirect').checked : true;
     const directWas = prev.web_direct_enable !== false;
-    const credsChanged = !!$('#cfPass').value.trim() || state.clearWebPass === true || userNow !== ((prev && prev.web_user) || 'admin');
+    const credsChanged = !!$('#cfPass').value.trim() || clearedWebPass || userNow !== ((prev && prev.web_user) || 'admin');
     state.cfg = c;
     if (directNow !== directWas && !directNow) {
       setTimeout(() => location.reload(), 900);
@@ -2300,7 +2430,7 @@ function uiDialog(opt) {
     };
     const onKey = e => {
       if (e.key === 'Escape') close(null);
-      if (e.key === 'Enter' && fields.length) {
+      if (e.key === 'Enter' && !e.isComposing && fields.length) {
         e.preventDefault();
         close(collect());
       }
@@ -2338,7 +2468,7 @@ async function uiConfirm(body, okText = '确定', danger = true) {
 // attachment 响应会被沙箱拦掉（无 allow-downloads），表现就是"点了没反应"。
 // 用 window.open 在新窗口打开，下载发生在顶层窗口，不受 iframe 沙箱限制。
 function startDownload(url) {
-  const w = window.open(url, '_blank');
+  const w = window.open(url, '_blank', 'noopener,noreferrer');
   if (!w) {
     // 弹窗被拦（极少见）：退回当前窗口
     window.location.href = url;
@@ -2503,6 +2633,7 @@ function updateChatSending() {
 async function loadChatLogs() {
   const c = state.aiChat;
   if (!c) return;
+  const gen = ++state.chatLogGen;
   c.pickerLoading = true;
   c.pickerError = '';
   renderChatLogs();
@@ -2515,10 +2646,10 @@ async function loadChatLogs() {
   if (q) p.set('q', q);
   try {
     const r = await api('logs?' + p.toString());
-    if (state.aiChat !== c) return;
+    if (state.aiChat !== c || gen !== state.chatLogGen) return;
     c.picker = (r.logs || []).map(chatNormLog).filter(x => x.id);
   } catch (e) {
-    if (state.aiChat !== c) return;
+    if (state.aiChat !== c || gen !== state.chatLogGen) return;
     c.pickerError = e.message;
     c.picker = [];
   }
@@ -2732,8 +2863,9 @@ function renderAIHistory() {
     toast('已删除这条历史对话');
   });
   const clr = $('#aiHistClear');
-  if (clr) clr.onclick = () => {
+  if (clr) clr.onclick = async () => {
     if (!loadAIHistory().length) return;
+    if (!(await uiConfirm('清空本机保存的全部 AI 历史对话？此操作不可恢复。', '清空'))) return;
     saveAIHistory([]);
     renderAIHistory();
     toast('已清空历史对话');
@@ -2796,7 +2928,6 @@ function bindEvents() {
   }
 
   // 实时
-  $('#liveApply') && ($('#liveApply').onclick = startLive);
   $('#liveHost').onchange = () => { if (state.view === 'live') startLive(); };
   $('#liveSev').onchange = () => { if (state.view === 'live') startLive(); };
   $('#liveQ').addEventListener('keydown', e => { if (e.key === 'Enter') startLive(); });
@@ -3003,12 +3134,12 @@ function bindEvents() {
       setTimeout(() => $('#sQ').focus(), 180);
     }
   });
-  // 外部链接：飞牛桌面 iframe 里 target=_blank 可能被沙箱拦截，统一用 window.open，失败再退回当前窗口
+  // 外部链接：飞牛桌面 iframe 里 target=_blank 可能被沙箱拦截，统一用 window.open（带 noopener,noreferrer）
   document.addEventListener('click', e => {
     const a = e.target.closest('a[data-ext]');
     if (!a) return;
     e.preventDefault();
-    const w = window.open(a.href, '_blank');
+    const w = window.open(a.href, '_blank', 'noopener,noreferrer');
     if (!w) window.location.href = a.href;
   });
 
@@ -3115,8 +3246,8 @@ function bindEvents() {
   api('rules').then(r => {
     if ($('#sideRuleCount')) $('#sideRuleCount').textContent = (r.rules || []).length;
   }).catch(() => {});
-  setInterval(async () => {
-    if (document.hidden) return;
+  state.statusTimer = setInterval(async () => {
+    if (document.hidden || state.view === 'overview') return;
     try {
       const st = await api('status');
       state.aiReady = !!st.ai_ready;

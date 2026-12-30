@@ -79,8 +79,8 @@ class H(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
-        with open('/tmp/mock_ai.log', 'a') as f:
-            f.write('AUTH=%s user_len=%d digest=%s\n' % (auth, len(user), user[:120].replace('\n', ' ')))
+        # 仅记录是否携带认证头与长度，绝不将 Authorization 明文落盘
+        print('mock_ai: auth_set=%s user_len=%d' % (bool(auth), len(user)), flush=True)
 
 class _Sink(BaseHTTPRequestHandler):
     def log_message(self, *a):

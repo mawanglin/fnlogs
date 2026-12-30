@@ -48,6 +48,8 @@ func main() {
 		if err == nil {
 			defer f.Close()
 			log.SetOutput(f)
+		} else {
+			fmt.Fprintf(os.Stderr, "打开日志文件 %s 失败: %v\n", *logPath, err)
 		}
 	}
 	log.SetFlags(log.LstdFlags)
@@ -63,22 +65,28 @@ func main() {
 	ing := NewIngestor(store, hub)
 	fnSys := newFnSyslogSyncer(store)
 	ae := NewAlertEngine(store)
-	store.SetOnInsert(ae.onInsert)
 	app := &App{store: store, hub: hub, ing: ing, fnSys: fnSys, webV6: &webIPv6{port: *port}, alert: ae}
 	ing.Apply(getCfg())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ae.Start(ctx)
-	go retentionLoop(ctx, store)
-	go archiveLoop(ctx, store)
-	go reportLoop(ctx, store)
-	go fnSyslogLoop(ctx, fnSys)
+	var loopWG sync.WaitGroup
+	startLoop := func(fn func()) {
+		loopWG.Add(1)
+		go func() {
+			defer loopWG.Done()
+			fn()
+		}()
+	}
+	startLoop(func() { retentionLoop(ctx, store) })
+	startLoop(func() { archiveLoop(ctx, store) })
+	startLoop(func() { reportLoop(ctx, store) })
+	startLoop(func() { fnSyslogLoop(ctx, fnSys) })
 
 	// 设备身份维护：采 MAC、合并「换 IP 的同一台设备」
 	workerStop := make(chan struct{})
 	store.startDeviceWorker(workerStop)
-	defer close(workerStop)
 
 	srv := &http.Server{
 		Handler:           app.Routes(),
@@ -112,7 +120,7 @@ func main() {
 		if err != nil {
 			log.Printf("监听 unix socket 失败: %v", err)
 		} else {
-			_ = os.Chmod(*socket, 0o666)
+			_ = os.Chmod(*socket, 0o660)
 			log.Printf("统一网关 socket %s", *socket)
 			go func() {
 				if err := srv.Serve(unixLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -126,10 +134,14 @@ func main() {
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
 	log.Printf("收到退出信号")
-	cancel()
+	// 严格按依赖顺序停机：停 HTTP -> 停采集 -> 停后台循环与设备 worker -> 排空并关闭 Store
 	shutCtx, shutCancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer shutCancel()
 	_ = srv.Shutdown(shutCtx)
+	ing.Close()
+	cancel()
+	close(workerStop)
+	loopWG.Wait()
 	if *socket != "" {
 		_ = os.Remove(*socket)
 	}

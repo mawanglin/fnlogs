@@ -68,23 +68,25 @@ func deepSeekPeak(t time.Time) bool {
 	return (h >= 9 && h < 12) || (h >= 14 && h < 18)
 }
 
-// deepSeekPrice 官方价格（2026-12，元/百万 token）。deepseek-flash 现为 V4.1-Flash-1214，
-// 旧名 deepseek-v4-flash / deepseek-chat / deepseek-reasoner 均按对应档位计费。
+// deepSeekPrice 官方价格（2026-12，元/百万 token）。仅对 DeepSeek 系列模型计价，
+// 避免把 gemini-pro / qwen-pro 等其他含 "pro" 的模型误按 DeepSeek Pro 计费。
 func deepSeekPrice(model string, peak bool) (dsPrice, bool) {
 	m := strings.ToLower(strings.TrimSpace(model))
+	if !strings.HasPrefix(m, "deepseek") {
+		return dsPrice{}, false
+	}
 	switch {
 	case strings.Contains(m, "pro"), strings.Contains(m, "reasoner"):
 		if peak {
 			return dsPrice{Hit: 0.30, Miss: 9.0, Out: 27.0}, true
 		}
 		return dsPrice{Hit: 0.15, Miss: 4.5, Out: 13.5}, true
-	case strings.HasPrefix(m, "deepseek"):
+	default:
 		if peak {
 			return dsPrice{Hit: 0.04, Miss: 2.0, Out: 8.0}, true
 		}
 		return dsPrice{Hit: 0.02, Miss: 1.0, Out: 4.0}, true
 	}
-	return dsPrice{}, false
 }
 
 // estimateAICost 估算单次费用，返回 (元, 是否有可用价格)
@@ -103,17 +105,24 @@ func estimateAICost(model string, prompt, completion, cached int64, at time.Time
 
 func (s *Store) recordAIUsage(kind, model string, prompt, completion, cached int64, failed bool, errMsg string) {
 	at := time.Now()
-	cost, priced, _ := estimateAICost(model, prompt, completion, cached, at)
-	ok := 0
+	cost, priced, isPeak := estimateAICost(model, prompt, completion, cached, at)
+	// 注意：历史表结构中 ai_usage.ok 列沿用 1=失败、0=成功 的约定以保持旧库兼容
+	failedFlag := 0
 	if failed {
-		ok = 1
+		failedFlag = 1
 	}
 	p := 0
 	if priced {
 		p = 1
 	}
-	_, _ = s.db.Exec(`INSERT INTO ai_usage(ts,kind,model,prompt_tokens,completion_tokens,cached_tokens,priced,cost,ok,err)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`, at.UnixMilli(), kind, model, prompt, completion, cached, p, cost, ok, truncate(errMsg, 240))
+	pk := 0
+	if priced && isPeak {
+		pk = 1
+	}
+	s.writeMu.Lock()
+	_, _ = s.db.Exec(`INSERT INTO ai_usage(ts,kind,model,prompt_tokens,completion_tokens,cached_tokens,priced,cost,ok,err,peak)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, at.UnixMilli(), kind, model, prompt, completion, cached, p, cost, failedFlag, truncate(errMsg, 240), pk)
+	s.writeMu.Unlock()
 }
 
 // AIUsage 汇总当前全部用量
@@ -121,9 +130,10 @@ func (s *Store) AIUsage() (*aiUsageSummary, error) {
 	out := &aiUsageSummary{ByModel: []aiUsageModel{}, Recent: []aiUsageRec{}}
 	err := s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(ok),0), COALESCE(SUM(prompt_tokens),0),
 		COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cached_tokens),0), COALESCE(SUM(cost),0),
-		COALESCE(SUM(CASE WHEN priced=0 THEN 1 ELSE 0 END),0)
+		COALESCE(SUM(CASE WHEN priced=0 THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(COALESCE(peak,0)),0)
 		FROM ai_usage`).Scan(&out.Calls, &out.FailedCalls, &out.PromptTokens,
-		&out.CompletionTokens, &out.CachedTokens, &out.CostCNY, &out.UnpricedCalls)
+		&out.CompletionTokens, &out.CachedTokens, &out.CostCNY, &out.UnpricedCalls, &out.PeakCalls)
 	if err != nil {
 		return nil, err
 	}

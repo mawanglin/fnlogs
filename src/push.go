@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -140,8 +138,10 @@ func pushHTML(m *pushMessage) string {
 			b.WriteString(`<div>` + html.EscapeString(line) + `</div>`)
 			continue
 		}
-		if i := strings.Index(line, "："); i > 0 && i <= 8 {
-			b.WriteString(`<div><b>` + html.EscapeString(line[:i+1]) + `</b>` + html.EscapeString(line[i+3:]) + `</div>`)
+		const cnColon = "："
+		if i := strings.Index(line, cnColon); i > 0 && i <= 18 {
+			end := i + len(cnColon)
+			b.WriteString(`<div><b>` + html.EscapeString(line[:end]) + `</b>` + html.EscapeString(line[end:]) + `</div>`)
 			continue
 		}
 		b.WriteString(`<div>` + html.EscapeString(line) + `</div>`)
@@ -165,6 +165,7 @@ var (
 	ipv4Re        = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 	macRe         = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b`)
 	trailingParen = regexp.MustCompile(`\(([^()]*)\)\s*$`)
+	dhcpStopWords = regexp.MustCompile(`(?i)\b(?:on|to|from|by|via|port|interval|for|lease|requested|broadcast|unicast)\b`)
 )
 
 var dhcpActions = map[string]string{
@@ -218,10 +219,7 @@ func humanizeDHCPMessage(msg string) (string, bool) {
 	// 去掉 IP/MAC 与常见连接词后剩余的通常是主机名
 	left := ipv4Re.ReplaceAllString(rest, " ")
 	left = macRe.ReplaceAllString(left, " ")
-	for _, w := range []string{"on", "to", "from", "by", "via", "port", "interval", "for", "lease", "requested", "broadcast", "unicast"} {
-		re := regexp.MustCompile(`(?i)\b` + w + `\b`)
-		left = re.ReplaceAllString(left, " ")
-	}
+	left = dhcpStopWords.ReplaceAllString(left, " ")
 	left = strings.TrimSpace(strings.Join(strings.Fields(left), " "))
 	if left != "" {
 		if host == "" {
@@ -273,11 +271,14 @@ func postJSONResp(target string, payload any, timeout time.Duration) (*httpResp,
 	if target == "" {
 		return nil, fmt.Errorf("通知目标为空")
 	}
+	if _, err := validateOutboundURL(target); err != nil {
+		return nil, fmt.Errorf("推送地址校验失败：%w", err)
+	}
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: timeout}
+	client := newSafeHTTPClient(timeout)
 	resp, err := client.Post(target, "application/json", bytes.NewReader(b))
 	if err != nil {
 		return nil, err
@@ -333,7 +334,7 @@ func postTextChannel(target string, payload any) error {
 		return err
 	}
 	if r.Status >= 300 {
-		return fmt.Errorf("HTTP %d：%s", r.Status, truncate(strings.TrimSpace(string(r.Body)), 200))
+		return fmt.Errorf("推送目标返回 HTTP %d", r.Status)
 	}
 	return nil
 }
@@ -401,9 +402,9 @@ func sendPushNotification(cfg Config, channel, target string, msg *pushMessage) 
 			return nil
 		}
 		if r.Status >= 300 {
-			return fmt.Errorf("PushPlus HTTP %d：%s", r.Status, truncate(string(r.Body), 160))
+			return fmt.Errorf("PushPlus HTTP %d", r.Status)
 		}
-		return fmt.Errorf("PushPlus 返回无法解析：%s", truncate(string(r.Body), 160))
+		return fmt.Errorf("PushPlus 返回无法解析")
 	case "bark":
 		if target == "" {
 			return fmt.Errorf("Bark 推送地址为空")
@@ -427,7 +428,7 @@ func sendPushNotification(cfg Config, channel, target string, msg *pushMessage) 
 			return nil
 		}
 		if r.Status >= 300 {
-			return fmt.Errorf("Bark HTTP %d：%s", r.Status, truncate(string(r.Body), 160))
+			return fmt.Errorf("Bark HTTP %d", r.Status)
 		}
 		return nil
 	case "wecom":
@@ -511,30 +512,4 @@ func sendPushNotification(cfg Config, channel, target string, msg *pushMessage) 
 		}
 		return postTextChannel(target, payload)
 	}
-}
-
-func barkEndpoint(raw string) (endpoint, key string) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return barkPushURL, ""
-	}
-	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
-		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" {
-			return barkPushURL, raw
-		}
-		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-		k := ""
-		for i := len(parts) - 1; i >= 0; i-- {
-			if p := strings.TrimSpace(parts[i]); p != "" {
-				k = p
-				break
-			}
-		}
-		if k == "" {
-			return barkPushURL, raw
-		}
-		return u.Scheme + "://" + u.Host + "/push", k
-	}
-	return barkPushURL, raw
 }

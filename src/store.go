@@ -23,20 +23,26 @@ import (
 //   - 全文索引用 FTS5 trigram，兼顾英文单词与中日韩子串（>=3 字符）
 //   - 概览统计不扫明细表，靠 hourly 小时桶聚合，百万级也秒开
 type Store struct {
-	db *sql.DB
+	db   *sql.DB
+	path string
 
-	ch      chan Entry
-	closed  atomic.Bool
-	dropped atomic.Int64
+	ch       chan Entry
+	stopCh   chan struct{}
+	bgWG     sync.WaitGroup
+	closed   atomic.Bool
+	dropped  atomic.Int64
 	ingested atomic.Int64
-	lastErr atomic.Value // string
+	lastErr  atomic.Value // string
+
+	writeMu sync.Mutex // 串行化多语句写事务，避免 SQLite DEFERRED 锁升级触发 SQLITE_BUSY
 
 	rateMu sync.Mutex
 	rate   [60]int64 // 最近 60 秒每秒入库条数
 	rateAt int64
 
-	muted atomic.Value // map[string]bool，设备静音表（30 秒刷新）
-	vacuuming atomic.Bool // 压缩进行中，防连点
+	muted     atomic.Value // map[string]bool，设备静音表（30 秒刷新）
+	vacuuming atomic.Bool  // 压缩进行中，防连点
+	archiving atomic.Bool  // 归档进行中，防并发重入
 
 	// 老库结构/数据升级：重活放后台，启动时只做快操作，避免应用中心启动超时
 	pendingDBWork   bool
@@ -96,13 +102,22 @@ func OpenStore(path string) (*Store, error) {
 	db.SetMaxIdleConns(4)
 	db.SetConnMaxLifetime(0)
 	if err := db.Ping(); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
-	s := &Store{db: db, ch: make(chan Entry, 65536), migratedCh: make(chan struct{})}
+	s := &Store{
+		db:         db,
+		path:       path,
+		ch:         make(chan Entry, 65536),
+		stopCh:     make(chan struct{}),
+		migratedCh: make(chan struct{}),
+	}
 	if err := s.migrate(); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	s.muted.Store(map[string]bool{})
+	s.bgWG.Add(3)
 	go s.migrateStorageData()
 	go s.writer()
 	go s.refreshMutedLoop()
@@ -126,14 +141,16 @@ func (s *Store) UsedMB() (float64, error) {
 
 // refreshMutedLoop 定期刷新静音设备表，采集侧据此丢弃整机日志。
 func (s *Store) refreshMutedLoop() {
+	defer s.bgWG.Done()
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
-		if s.closed.Load() {
-			return
-		}
 		s.RefreshMuted()
-		<-t.C
+		select {
+		case <-s.stopCh:
+			return
+		case <-t.C:
+		}
 	}
 }
 
@@ -214,6 +231,7 @@ func (s *Store) migrateStructure() error {
 //   - 重建只含 msg 的全文索引
 //   - 回填空转老数据里冗余的 raw（正常解析出来的 msg 就是 raw 的尾部）
 func (s *Store) migrateStorageData() {
+	defer s.bgWG.Done()
 	if !s.pendingDBWork {
 		s.migrated.Store(true)
 		close(s.migratedCh)
@@ -231,8 +249,15 @@ func (s *Store) migrateStorageData() {
 			_, _ = s.db.Exec(`INSERT INTO logs_fts(logs_fts) VALUES('optimize')`)
 		}
 	}
-	// 分批回填，避免一次 UPDATE 长时间占写锁
+	// 分批回填，避免一次 UPDATE 长时间占写锁；退出时及时中止
 	for {
+		select {
+		case <-s.stopCh:
+			s.migrated.Store(true)
+			close(s.migratedCh)
+			return
+		default:
+		}
 		res, err := s.db.Exec(`UPDATE logs SET raw='' WHERE id IN (
 			SELECT id FROM logs WHERE raw<>'' AND msg<>'' AND substr(raw, -length(msg))=msg LIMIT 20000)`)
 		if err != nil {
@@ -322,6 +347,7 @@ func (s *Store) migrate() error {
 			n        INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY(host, ip)
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_device_ips_mac ON device_ips(mac)`,
 		`CREATE TABLE IF NOT EXISTS rules (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,
 			name       TEXT NOT NULL,
@@ -408,6 +434,9 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if err := s.ensureColumn("rules", "merge_sec", "INTEGER NOT NULL DEFAULT 60"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("ai_usage", "peak", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
 	if err := s.migrateStructure(); err != nil {
@@ -545,12 +574,14 @@ func (s *Store) migrateDeviceKey() error {
 
 // ---------- 写入 ----------
 
-// Add 投递一条日志；通道满时丢弃并计数（宁可丢日志也不拖垮 NAS）。
+// Add 投递一条日志；通道满或已关闭时丢弃并计数（永不因关闭 channel 而 panic）。
 func (s *Store) Add(e Entry) bool {
 	if s.closed.Load() {
 		return false
 	}
 	select {
+	case <-s.stopCh:
+		return false
 	case s.ch <- e:
 		return true
 	default:
@@ -560,6 +591,7 @@ func (s *Store) Add(e Entry) bool {
 }
 
 func (s *Store) writer() {
+	defer s.bgWG.Done()
 	batch := make([]Entry, 0, 1024)
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
@@ -568,20 +600,47 @@ func (s *Store) writer() {
 		if len(batch) == 0 {
 			return
 		}
-		if err := s.insertBatch(batch); err != nil {
+		var err error
+		for attempt := 0; attempt < 3; attempt++ {
+			err = s.insertBatch(batch)
+			if err == nil {
+				break
+			}
+			if !strings.Contains(strings.ToLower(err.Error()), "busy") &&
+				!strings.Contains(strings.ToLower(err.Error()), "locked") {
+				break
+			}
+			time.Sleep(time.Duration(50*(attempt+1)) * time.Millisecond)
+		}
+		if err != nil {
+			s.dropped.Add(int64(len(batch)))
 			s.lastErr.Store(err.Error())
-			log.Printf("写入失败: %v", err)
+			log.Printf("写入失败（丢弃 %d 条）: %v", len(batch), err)
 		}
 		batch = batch[:0]
 	}
 
-	for {
-		select {
-		case e, ok := <-s.ch:
-			if !ok {
+	drain := func() {
+		for {
+			select {
+			case e := <-s.ch:
+				batch = append(batch, e)
+				if len(batch) >= 1024 {
+					flush()
+				}
+			default:
 				flush()
 				return
 			}
+		}
+	}
+
+	for {
+		select {
+		case <-s.stopCh:
+			drain()
+			return
+		case e := <-s.ch:
 			batch = append(batch, e)
 			if len(batch) >= 1024 {
 				flush()
@@ -593,11 +652,29 @@ func (s *Store) writer() {
 }
 
 func (s *Store) insertBatch(batch []Entry) error {
-	select {
-	case <-s.migratedCh:
-	default:
-		<-s.migratedCh // 结构升级期间先攒着，不写
+	if !s.migrated.Load() {
+		select {
+		case <-s.migratedCh:
+		case <-s.stopCh:
+			return errors.New("store closing")
+		}
 	}
+
+	// 在开启写事务之前读取 host_canon，避免 SQLite 读事务升级写事务时绕过 busy_timeout 立即报 SQLITE_BUSY
+	canon := map[string]string{}
+	if rows, err := s.db.Query(`SELECT host, canon FROM host_canon WHERE canon<>''`); err == nil {
+		for rows.Next() {
+			var h, c string
+			if err := rows.Scan(&h, &c); err == nil {
+				canon[h] = c
+			}
+		}
+		_ = rows.Close()
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -612,19 +689,6 @@ func (s *Store) insertBatch(batch []Entry) error {
 	defer stmt.Close()
 
 	nowMs := time.Now().UnixMilli()
-	// 同一台设备可能用不同主机名上报（router / .lan / router.localdomain），
-	// 归并后把「别名主机名 → 规范主机名」记在 host_canon，写入时直接改写，
-	// 否则合并掉的旧行会被后续日志重新建出来，陷入来回拉锯。
-	canon := map[string]string{}
-	if rows, err := tx.Query(`SELECT host, canon FROM host_canon WHERE canon<>''`); err == nil {
-		for rows.Next() {
-			var h, c string
-			if err := rows.Scan(&h, &c); err == nil {
-				canon[h] = c
-			}
-		}
-		rows.Close()
-	}
 	aggs := make(map[aggKey]*aggVal, 64)
 	// 注意：这里必须按 (host, ip) 聚合。早先按 host 聚合时，同批里两台同名设备
 	// 会被并成一条，IP 取最后一条、计数相加，导致设备页只剩一行。
@@ -1292,11 +1356,22 @@ func (s *Store) Devices() ([]Device, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// 补上每台设备用过的 IP（换过 IP 的会在历史表里留下记录）
+	// 批量查 device_ips 避免 N+1 全表扫描
+	ipByMAC := map[string][]string{}
+	if ipRows, err := s.db.Query(`SELECT mac, ip FROM device_ips WHERE mac<>'' AND ip<>'' ORDER BY last_ts DESC`); err == nil {
+		for ipRows.Next() {
+			var mac, ip string
+			if err := ipRows.Scan(&mac, &ip); err == nil && len(ipByMAC[mac]) < 12 {
+				ipByMAC[mac] = append(ipByMAC[mac], ip)
+			}
+		}
+		_ = ipRows.Close()
+	}
 	for i := range out {
-		hist, _ := s.deviceIPHistory(out[i].Host, out[i].MAC)
-		if len(hist) > 0 {
-			out[i].IPs = hist
+		if out[i].MAC != "" {
+			if hist := ipByMAC[out[i].MAC]; len(hist) > 0 {
+				out[i].IPs = hist
+			}
 		}
 	}
 	return out, nil
@@ -1405,8 +1480,10 @@ func (s *Store) DeleteDeviceLogs(host, ip string) (int64, error) {
 		args = append(args, ip)
 	}
 	var total int64
-	for i := 0; i < 400; i++ {
+	for {
+		s.writeMu.Lock()
 		res, err := s.db.Exec(`DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE `+cond+` LIMIT 2000)`, args...)
+		s.writeMu.Unlock()
 		if err != nil {
 			return total, err
 		}
@@ -1416,24 +1493,45 @@ func (s *Store) DeleteDeviceLogs(host, ip string) (int64, error) {
 			break
 		}
 	}
-	// hourly 没有 ip 维度：删完日志后按该 host 剩余日志重算，避免误删同名另一台的统计
-	if _, err := s.db.Exec(`DELETE FROM hourly WHERE host=?`, host); err != nil {
+	s.writeMu.Lock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		s.writeMu.Unlock()
 		return total, err
 	}
-	if _, err := s.db.Exec(`INSERT INTO hourly(bucket,host,severity,n,bytes)
+	// hourly 没有 ip 维度：删完日志后按该 host 剩余日志重算，必须按 (bucket, host, severity) 三列分组
+	if _, err := tx.Exec(`DELETE FROM hourly WHERE host=?`, host); err != nil {
+		_ = tx.Rollback()
+		s.writeMu.Unlock()
+		return total, err
+	}
+	if _, err := tx.Exec(`INSERT INTO hourly(bucket,host,severity,n,bytes)
 		SELECT ts/3600000*3600000, host, severity, COUNT(*), SUM(LENGTH(msg)) FROM logs
-		WHERE host=? GROUP BY 1,2`, host); err != nil {
+		WHERE host=? GROUP BY 1,2,3`, host); err != nil {
+		_ = tx.Rollback()
+		s.writeMu.Unlock()
 		return total, err
 	}
 	if ip != "" {
-		if _, err := s.db.Exec(`DELETE FROM devices WHERE host=? AND ip=?`, host, ip); err != nil {
+		if _, err := tx.Exec(`DELETE FROM devices WHERE host=? AND ip=?`, host, ip); err != nil {
+			_ = tx.Rollback()
+			s.writeMu.Unlock()
 			return total, err
 		}
 	} else {
-		if _, err := s.db.Exec(`DELETE FROM devices WHERE host=?`, host); err != nil {
+		if _, err := tx.Exec(`DELETE FROM devices WHERE host=?`, host); err != nil {
+			_ = tx.Rollback()
+			s.writeMu.Unlock()
 			return total, err
 		}
 	}
+	err = tx.Commit()
+	s.writeMu.Unlock()
+	if err != nil {
+		return total, err
+	}
+	s.InvalidateRows()
+	s.RefreshMuted()
 	return total, nil
 }
 
@@ -1447,7 +1545,9 @@ func (s *Store) EnforceRetention(days, maxMB int) (int64, error) {
 	cutoff := time.Now().AddDate(0, 0, -days).UnixMilli()
 	var total int64
 	for i := 0; i < 200; i++ {
+		s.writeMu.Lock()
 		res, err := s.db.Exec(`DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE ts < ? LIMIT 5000)`, cutoff)
+		s.writeMu.Unlock()
 		if err != nil {
 			return total, err
 		}
@@ -1457,17 +1557,24 @@ func (s *Store) EnforceRetention(days, maxMB int) (int64, error) {
 			break
 		}
 	}
-	if _, err := s.db.Exec(`DELETE FROM hourly WHERE bucket < ?`, cutoff/3600000*3600000); err != nil {
+	s.writeMu.Lock()
+	_, err := s.db.Exec(`DELETE FROM hourly WHERE bucket < ?`, cutoff/3600000*3600000)
+	s.writeMu.Unlock()
+	if err != nil {
 		return total, err
 	}
 
-	// 容量上限：超了就继续删最旧的
+	// 容量上限：按有效数据页 UsedMB() 判定（WAL 模式下 DELETE 会增大 -wal 文件，
+	// 若用主库+WAL 物理体积做循环判断，会导致永远不退出而删光整张 logs 表）。
 	if maxMB > 0 {
 		for i := 0; i < 200; i++ {
-			if dbSizeMB(dbPath()) <= float64(maxMB) {
+			usedMB, uerr := s.UsedMB()
+			if uerr != nil || usedMB <= float64(maxMB) {
 				break
 			}
-			res, err := s.db.Exec(`DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE id IN (SELECT id FROM logs ORDER BY ts ASC LIMIT 5000))`)
+			s.writeMu.Lock()
+			res, err := s.db.Exec(`DELETE FROM logs WHERE id IN (SELECT id FROM logs ORDER BY ts ASC LIMIT 5000)`)
+			s.writeMu.Unlock()
 			if err != nil {
 				return total, err
 			}
@@ -1476,19 +1583,30 @@ func (s *Store) EnforceRetention(days, maxMB int) (int64, error) {
 			if n == 0 {
 				break
 			}
+			// 每 10 批回收一次 FTS 残骸与 freelist，使 UsedMB 准确回落
+			if (i+1)%10 == 0 {
+				s.optimizeFTS()
+				_, _ = s.db.Exec(`PRAGMA incremental_vacuum(2000)`)
+				_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+			}
 		}
 	}
 	if total > 0 {
+		s.optimizeFTS()
 		_, _ = s.db.Exec(`PRAGMA incremental_vacuum(2000)`)
 		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+		s.InvalidateRows()
 	}
 	return total, nil
 }
 
 func (s *Store) ClearAll() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	for _, q := range []string{
 		`DELETE FROM logs`, `DELETE FROM hourly`, `DELETE FROM devices`,
-		`DELETE FROM alerts`, `DELETE FROM tail_state`,
+		`DELETE FROM device_ips`, `DELETE FROM host_canon`,
+		`DELETE FROM alerts`, `DELETE FROM tail_state`, `DELETE FROM archives`,
 	} {
 		if _, err := s.db.Exec(q); err != nil {
 			return err
@@ -1499,6 +1617,7 @@ func (s *Store) ClearAll() error {
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	_, _ = s.db.Exec(`VACUUM`)
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	s.InvalidateRows()
 	s.RefreshMuted()
 	return nil
 }
@@ -1513,16 +1632,21 @@ func (s *Store) Vacuum() (before, after float64, err error) {
 	}
 	defer s.vacuuming.Store(false)
 
-	p := dbPath()
-	before = dbSizeMB(p)
-	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	if _, err = s.db.Exec(`VACUUM`); err != nil {
-		return before, dbSizeMB(p), err
+	p := s.path
+	if p == "" {
+		p = dbPath()
 	}
+	before = dbSizeMB(p)
+	s.writeMu.Lock()
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	_, _ = s.db.Exec(`PRAGMA optimize`)
+	_, err = s.db.Exec(`VACUUM`)
+	if err == nil {
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+		_, _ = s.db.Exec(`PRAGMA optimize`)
+	}
+	s.writeMu.Unlock()
 	after = dbSizeMB(p)
-	return before, after, nil
+	return before, after, err
 }
 
 // checkpointWAL 把 WAL 落盘并截断（后台定期调用，避免 WAL 无限增长）
@@ -1532,7 +1656,11 @@ func (s *Store) checkpointWAL() {
 
 // WALSizeMB 返回 -wal 文件当前大小
 func (s *Store) WALSizeMB() float64 {
-	fi, err := os.Stat(dbPath() + "-wal")
+	p := s.path
+	if p == "" {
+		p = dbPath()
+	}
+	fi, err := os.Stat(p + "-wal")
 	if err != nil {
 		return 0
 	}
@@ -1557,8 +1685,12 @@ func (s *Store) RowCount() int64 {
 func (s *Store) InvalidateRows() { s.rowsAt.Store(0) }
 
 func (s *Store) Stats() (map[string]any, error) {
+	p := s.path
+	if p == "" {
+		p = dbPath()
+	}
 	out := map[string]any{
-		"db_size_mb": dbSizeMB(dbPath()),
+		"db_size_mb": dbSizeMB(p),
 		"ingested":   s.ingested.Load(),
 		"dropped":    s.dropped.Load(),
 		"rate":       s.RatePerSec(),
@@ -1578,8 +1710,8 @@ func (s *Store) Close() error {
 	if s.closed.Swap(true) {
 		return nil
 	}
-	close(s.ch)
-	time.Sleep(400 * time.Millisecond)
+	close(s.stopCh)
+	s.bgWG.Wait()
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return s.db.Close()
 }

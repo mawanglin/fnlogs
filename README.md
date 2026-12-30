@@ -65,7 +65,7 @@ SQLite FTS5 的 `unicode61` 分词器对中文是"整段当一个词"，搜"状�
 - CSV 导出（带 BOM，Excel 直接打开不乱码）
 
 **运维视图**
-- 概览：今日/近 24h 入库量、24 小时柱状图、级别分布、Top 设备、最近异常
+- 概览：今日/近 24h 入库量、24 小时日志趋势 SVG 面积图（含异常曲线）、级别分布环形图、Top 设备、最近异常
 - 实时日志：SSE 推流（网关不支持流式时自动降级为 2.5 s 轮询）
 - 设备：自动发现、别名、静音（真的丢弃，不落盘不推送）、**删除设备（连同日志）**；别名/备注按设备 key 在表内匹配真实 (host, IP) 后更新，未命中会明确报错（主机名与 IP 相同或主机名为空也能保存）
 - 日志推送规则：**新日志入库实时匹配，命中关键词即推送**（不再是窗口+阈值）；多个关键词按空格分词为「且」，另有排除词（含任意一个就不推送）；同一命中在**合并窗口（默认 60 秒）**内合并成一条，**重复提醒冷却默认 5 分钟**；**全局最小发送间隔默认 5 秒**（设置页可调），所有规则/通道共用限流。通道：通用 Webhook / 企业微信机器人 / 钉钉 / 飞书 / **PushPlus** / **Bark** / 邮件（SMTP）。
@@ -160,23 +160,39 @@ SQLite FTS5 的 `unicode61` 分词器对中文是"整段当一个词"，搜"状�
 ```
 fnlogs/
 ├─ src/                  Go 源码（单模块，无 CGO）
-│  ├─ main.go            启动、监听、信号、保留策略循环
-│  ├─ config.go          config.json 读写（TRIM_PKGETC）
+│  ├─ main.go            启动、监听、信号、优雅停机与定时任务循环
+│  ├─ config.go          config.json 读写、软链与路径边界校验
+│  ├─ secret_store.go    AES-256-GCM 敏感配置与规则目标加密存储
+│  ├─ net_guard.go       SSRF 外发防护、CSRF 校验、防爆破限流、CSV 安全转义
+│  ├─ charset.go         UTF-8 / GB18030(GBK) 自动识别与转码
 │  ├─ syslog.go          RFC 3164 / 5424 解析
-│  ├─ ingest.go          UDP/TCP/HTTP/文件 tail + 反查主机名
-│  ├─ store.go           SQLite 建表、批量写、检索、聚合、保留
+│  ├─ ingest.go          UDP/TCP/HTTP/文件 tail（带行长与连接上限）+ 反查主机名
+│  ├─ store.go           SQLite 建表、批量写、检索、聚合、保留策略
+│  ├─ devices_merge.go   设备 ARP 探测与换 IP 身份归并
+│  ├─ archive.go         冷数据归档（.log / .tar.gz，原子落盘）与检索
+│  ├─ fnos_syslog*.go    飞牛系统日志（eventlogger）只读增量同步
 │  ├─ hub.go             实时流广播
-│  ├─ rules.go           告警规则 CRUD + 评估 + 通知
-│  ├─ api.go             REST 接口 + 网关前缀路由
-│  ├─ web.go             静态资源（embed）
+│  ├─ rules.go           告警规则 CRUD + 合并窗口 + 冷却 + 邮件发送
+│  ├─ push.go            多通道通知格式化（Webhook/企微/钉钉/飞书/PushPlus/Bark）
+│  ├─ mail.go            SMTP TLS / STARTTLS 带超时客户端
+│  ├─ cpu_top.go         Linux /proc Top CPU 进程采样
+│  ├─ ai.go              OpenAI 兼容 AI 客户端、告警分析、日报/周报/设备报告
+│  ├─ ai_chat.go         「问 AI」日志排错多轮对话
+│  ├─ ai_usage.go        AI Token 用量与 DeepSeek 峰谷费用估算
+│  ├─ api.go             REST 接口 + 网关鉴权与前缀路由
+│  ├─ web.go             静态资源（embed）与安全响应头（CSP）
+│  ├─ *_test.go          核心单元与并发竞态测试
 │  └─ web/               index.html / app.js / style.css（零依赖）
 ├─ fpk/                  fpk 打包目录（manifest、cmd、config、app、wizard）
+├─ demo/                 静态交互演示页
 ├─ tools/
-│  ├─ build_fpk.sh       一键：同步→编译双架构→fnpack 打包→取回
-│  ├─ build_remote.sh    在 NAS 上编译
+│  ├─ build_fpk.sh       一键：同步→检测与编译双架构→fnpack 打包→取回
+│  ├─ build_remote.sh    在 NAS 上运行 vet/test 并编译
 │  ├─ dev_run.sh         开发实例（FNL_WEB_DIR 免重编译改前端）
-│  ├─ seed_demo.sh       灌演示数据
-│  ├─ smoke_test*.sh     三轮接口/协议测试
+│  ├─ fnlogs-forward.sh  路由器/Linux 通用日志补全转发脚本（推荐）
+│  ├─ router-log-forward.sh   OpenWrt 补全转发脚本
+│  ├─ router-log-watchdog.sh  OpenWrt syslog 转发看门狗
+│  ├─ seed_demo.sh / demo_*   本地演示环境与样本数据
 │  └─ mkicon.go          生成应用图标
 └─ dist/                 产物 fpk
 ```
@@ -247,15 +263,15 @@ syslog 转发只覆盖其中一路：
 - **UDP 无重传**。路由器刷屏（netifyd / DHCP / 无线客户端上下线）时可能丢包；要稳就改成
   `log_proto=tcp`（本应用已支持并验证过）。
 
-要补齐后三类，用 `tools/router-log-forward.sh`：它把那些文件 `tail` 出来，用 `logger` 重新注入本机
+要补齐后三类，推荐使用 `tools/fnlogs-forward.sh`（或轻量版 `tools/router-log-forward.sh`）：它把那些文件 `tail` 出来，用 `logger` 重新注入本机
 syslog，于是顺着已经配好的转发通道进日志中心，零依赖、不用开新端口。
 
 ```sh
 # 放到路由器上（/root/），先看有哪些文件可补
-sh /root/router-log-forward.sh --probe
+sh /root/fnlogs-forward.sh --probe
 # 常驻 + 开机自启
-nohup sh /root/router-log-forward.sh >/dev/null 2>&1 &
-echo '/root/router-log-forward.sh >/dev/null 2>&1 &' >> /etc/rc.local
+nohup sh /root/fnlogs-forward.sh >/dev/null 2>&1 &
+echo '/root/fnlogs-forward.sh >/dev/null 2>&1 &' >> /etc/rc.local
 ```
 
 ## 8. 设备识别：为什么是 host + IP

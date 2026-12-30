@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,22 +21,39 @@ import (
 )
 
 type App struct {
-	store *Store
-	hub   *Hub
-	ing   *Ingestor
-	fnSys    *FnSyslogSyncer
-	webV6    *webIPv6
-	webDirect *webDirect
-	alert    *AlertEngine
+	store       *Store
+	hub         *Hub
+	ing         *Ingestor
+	fnSys       *FnSyslogSyncer
+	webV6       *webIPv6
+	webDirect   *webDirect
+	alert       *AlertEngine
+	authLimiter *authRateLimiter
+}
+
+const maxJSONBodyBytes = 1 << 20 // 1 MB
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	return json.NewDecoder(r.Body).Decode(dst)
+}
+
+func (a *App) limiter() *authRateLimiter {
+	if a.authLimiter == nil {
+		a.authLimiter = newAuthRateLimiter()
+	}
+	return a.authLimiter
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
+	setSecurityHeaders(w, false)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(v)
 }
 
 func fail(w http.ResponseWriter, code int, msg string) {
+	setSecurityHeaders(w, false)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": msg})
@@ -146,11 +162,31 @@ func directAuthorized(r *http.Request, cfg Config) bool {
 	return uOK && pOK
 }
 
+func isAdminOnlyGET(p string) bool {
+	p = strings.TrimPrefix(p, gwPrefix)
+	switch {
+	case p == "/api/config",
+		p == "/api/rules",
+		p == "/api/fnos-syslog",
+		p == "/api/logs/export",
+		strings.HasPrefix(p, "/api/archive"):
+		return true
+	}
+	return false
+}
+
+func isHealthPath(p string) bool {
+	p = strings.TrimPrefix(p, gwPrefix)
+	return p == "/healthz"
+}
+
 // withAuth：
-//   - 统一网关（Unix Socket）请求由 fnOS 完成登录校验并注入 X-Trim-* 头，直接信任；
-//   - 直连 TCP 请求不信任任何 X-Trim-* 头（可被伪造），除自带 Token 校验的 /api/ingest 外，
-//     管理、日志查询/导出与页面一律要求 HTTP Basic 账密（用户名 + 直连访问密码）。
+//   - 统一网关（Unix Socket）采用 fail-closed 白名单校验：必须携带 X-Trim-Userid；
+//     所有写接口与敏感管理读接口均要求 X-Trim-Isadmin=true；
+//   - 直连 TCP 请求不信任任何 X-Trim-* 头，除 /api/ingest 外一律要求 HTTP Basic 账密并带防爆破限流；
+//   - 所有非 GET/HEAD/OPTIONS 的管理 API 均执行 CSRF 校验。
 func (a *App) withAuth(next http.Handler) http.Handler {
+	lim := a.limiter()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfg := getCfg()
 		if !viaGatewayConn(r) {
@@ -162,21 +198,55 @@ func (a *App) withAuth(next http.Handler) http.Handler {
 				}
 				return
 			}
-			if !isIngestPath(r.URL.Path) && !directAuthorized(r, cfg) {
-				w.Header().Set("WWW-Authenticate", `Basic realm="fnlogs", charset="UTF-8"`)
-				if isAPIPath(r.URL.Path) {
-					fail(w, http.StatusUnauthorized, "需要登录：请使用直连用户名与访问密码（Basic Auth）")
-				} else {
-					http.Error(w, "需要登录", http.StatusUnauthorized)
+			if !isIngestPath(r.URL.Path) && !isHealthPath(r.URL.Path) {
+				ip := clientIP(r)
+				if lim.isBlocked(ip) {
+					fail(w, http.StatusTooManyRequests, "登录失败次数过多，请 1 分钟后再试")
+					return
 				}
-				return
+				if !directAuthorized(r, cfg) {
+					if _, _, hasBasic := r.BasicAuth(); hasBasic {
+						lim.recordFailure(ip)
+					}
+					w.Header().Set("WWW-Authenticate", `Basic realm="fnlogs", charset="UTF-8"`)
+					if isAPIPath(r.URL.Path) {
+						fail(w, http.StatusUnauthorized, "需要登录：请使用直连用户名与访问密码（Basic Auth）")
+					} else {
+						http.Error(w, "需要登录", http.StatusUnauthorized)
+					}
+					return
+				}
+				lim.recordSuccess(ip)
+			}
+		} else {
+			// 统一网关 Unix Socket 通道：fail-closed 校验飞牛网关注入的身份头
+			if !isHealthPath(r.URL.Path) && !isIngestPath(r.URL.Path) {
+				uid := strings.TrimSpace(r.Header.Get("X-Trim-Userid"))
+				isAdmin := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Trim-Isadmin")), "true")
+				if uid == "" {
+					if isAPIPath(r.URL.Path) {
+						fail(w, http.StatusUnauthorized, "未获取到网关登录身份，请通过飞牛桌面重新打开应用")
+					} else {
+						http.Error(w, "未授权访问", http.StatusUnauthorized)
+					}
+					return
+				}
+				if isAPIPath(r.URL.Path) && !isAdmin {
+					if r.Method != http.MethodGet || isAdminOnlyGET(r.URL.Path) {
+						fail(w, http.StatusForbidden, "只有管理员可以执行该操作")
+						return
+					}
+				}
 			}
 		}
-		// 写操作只允许管理员（仅网关转发时存在可信的 X-Trim-Isadmin；直连 Basic 账密本身即管理员）
-		if viaGatewayConn(r) && r.Method != http.MethodGet && r.Header.Get("X-Trim-Userid") != "" &&
-			r.Header.Get("X-Trim-Isadmin") == "false" && isAPIPath(r.URL.Path) {
-			fail(w, http.StatusForbidden, "只有管理员可以修改配置")
-			return
+
+		// 全站管理写接口 CSRF 防护（排除外部采集端点 /api/ingest）
+		if isAPIPath(r.URL.Path) && !isIngestPath(r.URL.Path) &&
+			r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			if !checkCSRF(r) {
+				fail(w, http.StatusForbidden, "跨站请求已被拦截（CSRF 校验失败）")
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -424,7 +494,8 @@ func (a *App) writeBody(out io.Writer, format string, f Filter, re *regexp.Regex
 			n++
 			return cw.Write([]string{
 				e.TS.Format("2006-01-02 15:04:05.000"),
-				e.Host, e.IP, e.App, sevName(e.Severity), facName(e.Facility), e.Proto, e.Msg,
+				csvSafe(e.Host), csvSafe(e.IP), csvSafe(e.App),
+				sevName(e.Severity), facName(e.Facility), csvSafe(e.Proto), csvSafe(e.Msg),
 			})
 		})
 		cw.Flush()
@@ -449,7 +520,12 @@ func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {
 
 	var re *regexp.Regexp
 	if f.Regex && f.Q != "" {
-		re, _ = compileRegex(f.Q)
+		var rerr error
+		re, rerr = compileRegex(f.Q)
+		if rerr != nil {
+			fail(w, 400, "正则表达式有误："+rerr.Error())
+			return
+		}
 	}
 
 	// 文件名里的时间范围：没指定就用数据里实际的最早/最晚
@@ -565,7 +641,7 @@ func (a *App) exportZip(w http.ResponseWriter, r *http.Request, f Filter, format
 		var total int64
 		for _, m := range manifest {
 			total += m.n
-			_ = mw.Write([]string{m.name, m.host, m.ip, m.mac, stampOrDash(m.from), stampOrDash(m.to), fmt.Sprint(m.n)})
+			_ = mw.Write([]string{csvSafe(m.name), csvSafe(m.host), csvSafe(m.ip), csvSafe(m.mac), stampOrDash(m.from), stampOrDash(m.to), fmt.Sprint(m.n)})
 		}
 		_ = mw.Write([]string{"合计", "", "", "", "", "", fmt.Sprint(total)})
 		mw.Flush()
@@ -586,7 +662,15 @@ func (a *App) handleTail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := parseFilter(r)
-	re, _ := compileRegex(f.Q)
+	var re *regexp.Regexp
+	if f.Regex && f.Q != "" {
+		var rerr error
+		re, rerr = compileRegex(f.Q)
+		if rerr != nil {
+			fail(w, 400, "正则表达式有误："+rerr.Error())
+			return
+		}
+	}
 	match := func(e Entry) bool {
 		if len(f.Hosts) > 0 {
 			hit := false
@@ -708,7 +792,7 @@ func (a *App) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 		Icon  *string `json:"icon"` // nil = 不修改图标；'' = 恢复自动；builtin:<id> 或 data:image/...
 		Muted bool    `json:"muted"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(w, r, &body); err != nil {
 		fail(w, 400, "参数错误")
 		return
 	}
@@ -780,12 +864,20 @@ func (a *App) handleRules(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
+	// 推送目标含 Webhook 密钥 / Token，下发时统一脱敏
+	for i := range rules {
+		if rules[i].Target != "" {
+			rules[i].TargetSet = true
+			rules[i].TargetMasked = maskSecret(rules[i].Target)
+			rules[i].Target = ""
+		}
+	}
 	writeJSON(w, map[string]any{"rules": rules})
 }
 
 func (a *App) handleRuleSave(w http.ResponseWriter, r *http.Request) {
 	var rule Rule
-	if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
+	if err := decodeJSON(w, r, &rule); err != nil {
 		fail(w, 400, "参数错误")
 		return
 	}
@@ -818,9 +910,17 @@ func (a *App) handleRuleDelete(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleRuleTest(w http.ResponseWriter, r *http.Request) {
 	var rule Rule
-	if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
+	if err := decodeJSON(w, r, &rule); err != nil {
 		fail(w, 400, "参数错误")
 		return
+	}
+	// 测试既有规则且前端未重新输入被脱敏的 Target 时，仅在同一通道下沿用库中已保存目标
+	if rule.ID > 0 && strings.TrimSpace(rule.Target) == "" {
+		if old, err := a.store.RuleByID(rule.ID); err == nil {
+			if rule.Channel == "" || strings.EqualFold(rule.Channel, old.Channel) {
+				rule.Target = old.Target
+			}
+		}
 	}
 	eng := a.alert
 	if eng == nil {
@@ -855,7 +955,7 @@ func (a *App) handleAlertsClear(w http.ResponseWriter, r *http.Request) {
 // handleArchiveList 归档目录与文件列表
 func (a *App) handleArchiveList(w http.ResponseWriter, r *http.Request) {
 	cfg := getCfg()
-	files, err := ListArchives(cfg)
+	files, err := a.store.ListArchives(cfg)
 	if err != nil {
 		fail(w, 500, "读取归档目录失败："+err.Error())
 		return
@@ -877,7 +977,7 @@ func (a *App) handleArchiveAction(w http.ResponseWriter, r *http.Request) {
 		Action string `json:"action"`
 		Name   string `json:"name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(w, r, &body); err != nil {
 		fail(w, 400, "参数错误："+err.Error())
 		return
 	}
@@ -893,15 +993,18 @@ func (a *App) handleArchiveAction(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]any{"ok": true, "result": res})
 	case "delete":
-		name := filepath.Base(body.Name)
-		if !strings.HasSuffix(name, ".db") || name == "." || name == ".." {
-			fail(w, 400, "文件名不合法")
+		name, full, err := resolveArchiveFile(cfg, body.Name)
+		if err != nil {
+			fail(w, 400, err.Error())
 			return
 		}
-		if err := os.Remove(filepath.Join(ArchiveDir(cfg), name)); err != nil {
+		if err := os.Remove(full); err != nil {
 			fail(w, 500, "删除失败："+err.Error())
 			return
 		}
+		a.store.writeMu.Lock()
+		_, _ = a.store.db.Exec(`DELETE FROM archives WHERE name=?`, name)
+		a.store.writeMu.Unlock()
 		writeJSON(w, map[string]any{"ok": true})
 	default:
 		fail(w, 400, "未知操作")
@@ -920,26 +1023,24 @@ func (a *App) handleArchiveSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "total": total, "logs": logs})
 }
 
-// handleArchiveDownload 下载归档文件
+// handleArchiveDownload 下载归档文件（支持 .log / .tar.gz / 旧版 .db，拒绝软链）
 func (a *App) handleArchiveDownload(w http.ResponseWriter, r *http.Request) {
-	name := filepath.Base(r.URL.Query().Get("name"))
-	if !strings.HasSuffix(name, ".db") {
-		fail(w, 400, "文件名不合法")
+	name, full, err := resolveArchiveFile(getCfg(), r.URL.Query().Get("name"))
+	if err != nil {
+		fail(w, 400, err.Error())
 		return
 	}
-	full := filepath.Join(ArchiveDir(getCfg()), name)
-	if _, err := os.Stat(full); err != nil {
-		fail(w, 404, "文件不存在")
-		return
-	}
-	w.Header().Set("Content-Disposition", "attachment; filename="+name)
+	setSecurityHeaders(w, false)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
 	http.ServeFile(w, r, full)
 }
 
 
-// handleAITest 测试 AI 模型连通性：请求体里的 base_url / model / api_key 可覆盖已保存配置
+// handleAITest 测试 AI 模型连通性：请求体里的 base_url / model / api_key 可覆盖已保存配置；
+// 若更换了 base_url 的源（scheme+host+port 不同）且未提供新 api_key，强制清空继承的密钥，防止窃取已保存 API Key。
 func (a *App) handleAITest(w http.ResponseWriter, r *http.Request) {
 	cfg := getCfg()
+	savedBase := cfg.AIBaseURL
 	if !aiOn(cfg) {
 		fail(w, 400, "AI 分析总开关已关闭，请到「设置 → AI 分析」开启")
 		return
@@ -949,9 +1050,12 @@ func (a *App) handleAITest(w http.ResponseWriter, r *http.Request) {
 		Model   string `json:"model"`
 		APIKey  string `json:"api_key"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	if strings.TrimSpace(body.BaseURL) != "" {
-		cfg.AIBaseURL = strings.TrimSpace(body.BaseURL)
+	_ = decodeJSON(w, r, &body)
+	if u := strings.TrimSpace(body.BaseURL); u != "" {
+		if !sameURLOrigin(u, savedBase) && strings.TrimSpace(body.APIKey) == "" {
+			cfg.AIAPIKey = ""
+		}
+		cfg.AIBaseURL = u
 	}
 	if strings.TrimSpace(body.Model) != "" {
 		cfg.AIModel = strings.TrimSpace(body.Model)
@@ -964,7 +1068,7 @@ func (a *App) handleAITest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := time.Now()
-	reply, err := aiChat(a.store, cfg, "test", "你是一个连通性测试助手。", "请只回复两个字母：OK", 20*time.Second)
+	reply, err := aiChat(r.Context(), a.store, cfg, "test", "你是一个连通性测试助手。", "请只回复两个字母：OK", 20*time.Second)
 	if err != nil {
 		fail(w, 502, err.Error())
 		return
@@ -987,7 +1091,7 @@ func (a *App) handleFnSyslogAction(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action string `json:"action"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = decodeJSON(w, r, &body)
 	if body.Action != "sync" {
 		fail(w, 400, "未知操作")
 		return
@@ -1017,7 +1121,7 @@ func (a *App) handleAIUsageAction(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action string `json:"action"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = decodeJSON(w, r, &body)
 	if body.Action == "clear" {
 		if err := a.store.clearAIUsage(); err != nil {
 			fail(w, 500, err.Error())
@@ -1032,6 +1136,7 @@ func (a *App) handleAIUsageAction(w http.ResponseWriter, r *http.Request) {
 // handleAIModels 从模型的 GET /models 拉可用模型列表（保存前也可用：base_url/api_key 传草稿值）
 func (a *App) handleAIModels(w http.ResponseWriter, r *http.Request) {
 	cfg := getCfg()
+	savedBase := cfg.AIBaseURL
 	if !aiOn(cfg) {
 		fail(w, 400, "AI 分析总开关已关闭，请到「设置 → AI 分析」开启")
 		return
@@ -1040,14 +1145,17 @@ func (a *App) handleAIModels(w http.ResponseWriter, r *http.Request) {
 		BaseURL string `json:"base_url"`
 		APIKey  string `json:"api_key"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	if strings.TrimSpace(body.BaseURL) != "" {
-		cfg.AIBaseURL = strings.TrimSpace(body.BaseURL)
+	_ = decodeJSON(w, r, &body)
+	if u := strings.TrimSpace(body.BaseURL); u != "" {
+		if !sameURLOrigin(u, savedBase) && strings.TrimSpace(body.APIKey) == "" {
+			cfg.AIAPIKey = ""
+		}
+		cfg.AIBaseURL = u
 	}
 	if strings.TrimSpace(body.APIKey) != "" {
 		cfg.AIAPIKey = strings.TrimSpace(body.APIKey)
 	}
-	list, endpoint, err := aiListModels(cfg)
+	list, endpoint, err := aiListModels(r.Context(), cfg)
 	if err != nil {
 		fail(w, 502, err.Error())
 		return
@@ -1061,7 +1169,7 @@ func (a *App) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
 		AlertID int64 `json:"alert_id"`
 		Limit   int   `json:"limit"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = decodeJSON(w, r, &body)
 	cfg := getCfg()
 	if !aiOn(cfg) {
 		fail(w, 400, "AI 分析总开关已关闭，请到「设置 → AI 分析」开启")
@@ -1088,7 +1196,7 @@ func (a *App) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
 			fail(w, 404, "告警记录不存在")
 			return
 		}
-		advice, err := AnalyzeAlert(a.store, *target)
+		advice, err := AnalyzeAlert(r.Context(), a.store, *target)
 		if err != nil {
 			fail(w, 502, err.Error())
 			return
@@ -1096,7 +1204,7 @@ func (a *App) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true, "advice": advice})
 		return
 	}
-	rep, err := AnalyzeRecentAlerts(a.store, body.Limit)
+	rep, err := AnalyzeRecentAlerts(r.Context(), a.store, body.Limit)
 	if err != nil {
 		msg := err.Error()
 		if rep != nil {
@@ -1155,7 +1263,7 @@ func (a *App) handleReportAction(w http.ResponseWriter, r *http.Request) {
 		WithAI  *bool    `json:"with_ai"`
 		Include []string `json:"include"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(w, r, &body); err != nil {
 		fail(w, 400, "参数错误："+err.Error())
 		return
 	}
@@ -1195,7 +1303,7 @@ func (a *App) handleReportAction(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, map[string]any{"ok": true, "report": rep})
 			return
 		case "alert":
-			rep, err := AnalyzeRecentAlerts(a.store, 15)
+			rep, err := AnalyzeRecentAlerts(r.Context(), a.store, 15)
 			if err != nil && rep == nil {
 				fail(w, 400, err.Error())
 				return
@@ -1278,16 +1386,16 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// maskSecret 只露出首尾各 3 位，中间打码；太短的整段打码
+// maskSecret 仅露出末尾 4 位，其余整段打码，降低短密钥信息泄露比例
 func maskSecret(s string) string {
 	if s == "" {
 		return ""
 	}
 	r := []rune(s)
-	if len(r) <= 8 {
+	if len(r) < 10 {
 		return "••••••"
 	}
-	return string(r[:3]) + "••••••" + string(r[len(r)-3:])
+	return "••••••" + string(r[len(r)-4:])
 }
 
 // handleTokenReset 生成新的写入 Token，明文只在这次响应里返回一次
@@ -1308,16 +1416,28 @@ func (a *App) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 		ClearSMTPPass bool `json:"clear_smtp_pass"`
 		ClearAIKey    bool `json:"clear_ai_api_key"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(w, r, &body); err != nil {
 		fail(w, 400, "参数错误："+err.Error())
 		return
 	}
 	cfg := body.Config
+	if err := validateArchiveDir(cfg.ArchiveDir); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	if err := validateFnSyslogPath(cfg.FnSyslogPath); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
 	old := getCfg()
 	// 空值表示「不修改」：前端拿不到明文，提交时这些字段本来就是空的
 	cfg.WebUser = normalizeWebUser(cfg.WebUser)
-	if strings.TrimSpace(cfg.WebPass) != "" {
-		cfg.WebPass = strings.TrimSpace(cfg.WebPass)
+	if p := strings.TrimSpace(cfg.WebPass); p != "" {
+		if len(p) < 8 || len(p) > 128 {
+			fail(w, 400, "直连访问密码长度须为 8–128 位")
+			return
+		}
+		cfg.WebPass = p
 		cfg.WebPassAuto = false // 用户主动设置了新密码
 	} else if body.ClearWebPass {
 		// 「重置」为新的随机密码（直连始终需要登录，不再允许清空为免鉴权）
@@ -1414,7 +1534,10 @@ func (a *App) handleMaintenance(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action string `json:"action"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeJSON(w, r, &body); err != nil {
+		fail(w, 400, "参数错误")
+		return
+	}
 	cfg := getCfg()
 	switch body.Action {
 	case "vacuum":

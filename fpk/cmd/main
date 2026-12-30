@@ -23,8 +23,13 @@ is_running() {
   [ -f "$PIDFILE" ] || return 1
   local pid
   pid="$(cat "$PIDFILE" 2>/dev/null)"
-  [ -n "$pid" ] || return 1
-  kill -0 "$pid" 2>/dev/null
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  # 校验 /proc/<pid>/cmdline 确实是 fnlogs，避免重启后 PID 复用误判或误杀其他进程
+  if [ -r "/proc/$pid/cmdline" ]; then
+    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "fnlogs" || return 1
+  fi
+  return 0
 }
 
 start() {
@@ -65,11 +70,14 @@ stop() {
     local pid
     pid="$(cat "$PIDFILE" 2>/dev/null)"
     kill "$pid" 2>/dev/null
-    for _ in 1 2 3 4 5 6 7 8; do
+    # 最长等待 15 秒让 SQLite WAL checkpoint 与采集队列优雅落盘，避免过早 kill -9
+    for _ in $(seq 1 30); do
       sleep 0.5
       kill -0 "$pid" 2>/dev/null || break
     done
-    kill -9 "$pid" 2>/dev/null
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -9 "$pid" 2>/dev/null
+    fi
   fi
   rm -f "$PIDFILE" "$SOCK" 2>/dev/null
   exit 0

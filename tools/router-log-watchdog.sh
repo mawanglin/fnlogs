@@ -22,12 +22,21 @@ LOG_PROTO="$(uci get system.@system[0].log_proto 2>/dev/null || echo udp)"
 
 [ -z "$LOG_IP" ] && { echo "未配置 log_ip，跳过"; exit 0; }
 
-# 找转发进程：GL/OpenWrt 上是 logread -h <ip>，也有固件用 syslog-ng / rsyslog
+FALLBACK_PID="/var/run/fnlogs-watchdog-fallback.pid"
+
+fallback_alive() {
+  [ -f "$FALLBACK_PID" ] || return 1
+  p="$(cat "$FALLBACK_PID" 2>/dev/null)"
+  [ -n "$p" ] && kill -0 "$p" 2>/dev/null
+}
+
+# 找转发进程：GL/OpenWrt 上是 logread -h <ip>，也有固件用 syslog-ng / rsyslog 或兜底转发进程
 alive() {
   pgrep -f "logread.*$LOG_IP" >/dev/null 2>&1 && return 0
   pgrep -f "logread.*-h" >/dev/null 2>&1 && return 0
   pgrep -x syslog-ng >/dev/null 2>&1 && return 0
   pgrep -x rsyslogd >/dev/null 2>&1 && return 0
+  fallback_alive && return 0
   return 1
 }
 
@@ -39,16 +48,23 @@ restart_forward() {
     echo "$(date '+%F %T') 已恢复"
     logger -t log-watchdog -p daemon.notice "syslog 转发已自动恢复 → ${LOG_IP}:${LOG_PORT}/${LOG_PROTO}"
   else
-    echo "$(date '+%F %T') 重启后仍未起来，尝试直接拉起 logread"
-    # 兜底：直接起一个 logread 管道转发
-    ( logread -f 2>/dev/null | while IFS= read -r l; do
-        if [ "$LOG_PROTO" = "tcp" ]; then
-          printf '%s\n' "$l" | nc "$LOG_IP" "$LOG_PORT" >/dev/null 2>&1
-        else
-          printf '%s\n' "$l" >/dev/udp/"$LOG_IP"/"$LOG_PORT" 2>/dev/null
-        fi
-      done ) &
-    logger -t log-watchdog -p daemon.warn "logread 未能恢复，已用兜底管道接管"
+    echo "$(date '+%F %T') 重启后仍未起来，尝试直接拉起 logread 兜底转发"
+    # 兼容 OpenWrt BusyBox ash（不使用 bash 专有的 /dev/udp）并记录 PID 防止 cron 重复拉起泄漏进程
+    if command -v nc >/dev/null 2>&1; then
+      (
+        logread -f 2>/dev/null | while IFS= read -r l; do
+          if [ "$LOG_PROTO" = "tcp" ]; then
+            printf '%s\n' "$l" | nc -w 2 "$LOG_IP" "$LOG_PORT" >/dev/null 2>&1
+          else
+            printf '%s\n' "$l" | nc -u -w 1 "$LOG_IP" "$LOG_PORT" >/dev/null 2>&1
+          fi
+        done
+      ) &
+      echo "$!" > "$FALLBACK_PID"
+      logger -t log-watchdog -p daemon.warn "logread 未能恢复，已用 nc 兜底管道接管（pid=$!）"
+    else
+      logger -t log-watchdog -p daemon.err "logread 未能恢复且系统缺少 nc，请检查 /etc/init.d/log"
+    fi
   fi
 }
 

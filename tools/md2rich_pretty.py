@@ -22,14 +22,36 @@ MUTED = '#64748b'
 BORDER = '#e2e8f0'
 
 
+def _safe_url(u: str) -> str:
+    raw = html.unescape(u).strip()
+    if not re.match(r'^https?://[^\s"\'<>`]+$', raw, re.I):
+        return ''
+    return html.escape(raw, quote=True)
+
+
 def inline(t: str) -> str:
-    out = html.escape(t, quote=False)
-    out = re.sub(r'!\[([^\]]*)\]\(([^)]+)\)',
-                 lambda m: f'<img src="{m.group(2)}" alt="{m.group(1)}" style="display:block;max-width:100%;height:auto;margin:6px auto;border-radius:12px;border:1px solid {BORDER};box-shadow:0 8px 26px rgba(15,23,42,.12)">', out)
-    out = re.sub(r'\[([^\]]+)\]\(([^)]+)\)',
-                 lambda m: f'<a href="{m.group(2)}" style="color:{ACCENT};text-decoration:none;border-bottom:1px solid rgba(59,110,246,.35)">{m.group(1)}</a>', out)
-    out = re.sub(r'&lt;(https?://[^&\s]+)&gt;',
-                 lambda m: f'<a href="{m.group(1)}" style="color:{ACCENT};text-decoration:none">{m.group(1)}</a>', out)
+    out = html.escape(t, quote=True)
+    out = re.sub(
+        r'!\[([^\]]*)\]\(([^)]+)\)',
+        lambda m: (
+            f'<img src="{_safe_url(m.group(2))}" alt="{m.group(1)}" style="display:block;max-width:100%;height:auto;margin:6px auto;border-radius:12px;border:1px solid {BORDER};box-shadow:0 8px 26px rgba(15,23,42,.12)">'
+            if _safe_url(m.group(2)) else m.group(0)
+        ),
+        out,
+    )
+    out = re.sub(
+        r'\[([^\]]+)\]\(([^)]+)\)',
+        lambda m: (
+            f'<a href="{_safe_url(m.group(2))}" rel="noopener noreferrer" style="color:{ACCENT};text-decoration:none;border-bottom:1px solid rgba(59,110,246,.35)">{m.group(1)}</a>'
+            if _safe_url(m.group(2)) else m.group(0)
+        ),
+        out,
+    )
+    out = re.sub(
+        r'&lt;(https?://[^&\s"\'<>]+)&gt;',
+        lambda m: f'<a href="{_safe_url(m.group(1))}" rel="noopener noreferrer" style="color:{ACCENT};text-decoration:none">{m.group(1)}</a>',
+        out,
+    )
     out = re.sub(r'\*\*([^*]+)\*\*', rf'<strong style="color:#0f172a;font-weight:700">\1</strong>', out)
     out = re.sub(r'(?<!\*)\*([^*\n]+)\*(?!\*)', rf'<em style="color:{MUTED}">\1</em>', out)
     out = re.sub(r'`([^`]+)`',
@@ -156,7 +178,7 @@ while i < n:
 
 body = '\n'.join(blocks)
 
-md_escaped = md_raw.replace('</script>', '<\\/script>')
+md_escaped = re.sub(r'</script>', '<\\/script>', md_raw, flags=re.I)
 
 doc = f'''<!doctype html>
 <html lang="zh-CN">

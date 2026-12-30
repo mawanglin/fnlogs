@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"path"
 	"regexp"
@@ -16,7 +17,18 @@ import (
 	"time"
 )
 
+const (
+	maxRegexLen        = 512
+	maxPendingBatches  = 4096
+	maxLastNotifyItems = 10000
+	maxAutoAIQueue     = 16
+	autoAICooldown     = 60 * time.Second
+)
+
 func compileRegex(p string) (*regexp.Regexp, error) {
+	if len(p) > maxRegexLen {
+		return nil, fmt.Errorf("正则表达式过长（最多 %d 字符）", maxRegexLen)
+	}
 	if !strings.HasPrefix(p, "(?") {
 		p = "(?i)" + p
 	}
@@ -42,11 +54,13 @@ type Rule struct {
 	Threshold int    `json:"threshold,omitempty"`
 	MergeSec  int    `json:"merge_sec"`
 	Cooldown  int    `json:"cooldown"`
-	Channel   string `json:"channel"`
-	Target    string `json:"target"`
-	LastFire  int64  `json:"last_fire"`
-	LastCount int64  `json:"last_count"`
-	Fired     int64  `json:"fired"`
+	Channel      string `json:"channel"`
+	Target       string `json:"target"`
+	TargetSet    bool   `json:"target_set,omitempty"`
+	TargetMasked string `json:"target_masked,omitempty"`
+	LastFire     int64  `json:"last_fire"`
+	LastCount    int64  `json:"last_count"`
+	Fired        int64  `json:"fired"`
 }
 
 type Alert struct {
@@ -78,9 +92,26 @@ func (s *Store) Rules() ([]Rule, error) {
 			return nil, err
 		}
 		r.Enabled = en != 0
+		r.Target = decryptSecret(r.Target)
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) RuleByID(id int64) (*Rule, error) {
+	var r Rule
+	var en int
+	err := s.db.QueryRow(`SELECT id,name,enabled,host,sev_max,keyword,COALESCE(exclude,''),
+		window_sec,threshold,COALESCE(merge_sec,60),cooldown,channel,target,last_fire,last_count,fired
+		FROM rules WHERE id=?`, id).Scan(&r.ID, &r.Name, &en, &r.Host, &r.SevMax, &r.Keyword, &r.Exclude,
+		&r.WindowSec, &r.Threshold, &r.MergeSec, &r.Cooldown, &r.Channel, &r.Target,
+		&r.LastFire, &r.LastCount, &r.Fired)
+	if err != nil {
+		return nil, err
+	}
+	r.Enabled = en != 0
+	r.Target = decryptSecret(r.Target)
+	return &r, nil
 }
 
 func (s *Store) SaveRule(r Rule) (int64, error) {
@@ -114,17 +145,29 @@ func (s *Store) SaveRule(r Rule) (int64, error) {
 	if r.Channel == "" {
 		r.Channel = "webhook"
 	}
+	// 编辑既有规则时若前端留空 target，保留原加密存储的推送目标，避免脱敏展示导致误清空
+	if r.ID > 0 && r.Target == "" {
+		if old, err := s.RuleByID(r.ID); err == nil {
+			r.Target = old.Target
+		}
+	}
+	encTarget, err := encryptSecret(r.Target)
+	if err != nil {
+		return 0, fmt.Errorf("加密规则推送目标失败: %w", err)
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if r.ID > 0 {
 		_, err := s.db.Exec(`UPDATE rules SET name=?,enabled=?,host=?,sev_max=?,keyword=?,exclude=?,
 			window_sec=?,threshold=?,merge_sec=?,cooldown=?,channel=?,target=? WHERE id=?`,
 			r.Name, en, r.Host, r.SevMax, r.Keyword, r.Exclude, r.WindowSec, r.Threshold,
-			r.MergeSec, r.Cooldown, r.Channel, r.Target, r.ID)
+			r.MergeSec, r.Cooldown, r.Channel, encTarget, r.ID)
 		return r.ID, err
 	}
 	res, err := s.db.Exec(`INSERT INTO rules(name,enabled,host,sev_max,keyword,exclude,window_sec,threshold,merge_sec,cooldown,channel,target)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.Name, en, r.Host, r.SevMax, r.Keyword, r.Exclude, r.WindowSec, r.Threshold,
-		r.MergeSec, r.Cooldown, r.Channel, r.Target)
+		r.MergeSec, r.Cooldown, r.Channel, encTarget)
 	if err != nil {
 		return 0, err
 	}
@@ -209,16 +252,18 @@ type pendingBatch struct {
 }
 
 type AlertEngine struct {
-	store *Store
-	in    chan Entry
-	out   chan pushJob
+	store  *Store
+	in     chan Entry
+	out    chan pushJob
+	aiJobs chan Alert
 
-	mu         sync.Mutex
-	rules      []Rule
-	rulesAt    time.Time
-	pending    map[string]*pendingBatch
-	lastNotify map[string]int64 // 指纹 -> 上次推送时间（冷却）
-	lastGlobal int64            // 全局上次发送时间（全局限速）
+	mu          sync.Mutex
+	rules       []Rule
+	rulesAt     time.Time
+	pending     map[string]*pendingBatch
+	lastNotify  map[string]int64 // 指纹 -> 上次推送时间（冷却，有上限与过期清理）
+	lastGlobal  int64            // 全局上次发送时间（全局限速）
+	lastAutoAI  int64            // 上次自动触发 AI 告警分析的时间（防告警风暴烧费）
 }
 
 func NewAlertEngine(s *Store) *AlertEngine {
@@ -226,17 +271,32 @@ func NewAlertEngine(s *Store) *AlertEngine {
 		store:      s,
 		in:         make(chan Entry, 8192),
 		out:        make(chan pushJob, 2048),
+		aiJobs:     make(chan Alert, maxAutoAIQueue),
 		pending:    map[string]*pendingBatch{},
 		lastNotify: map[string]int64{},
 	}
 }
 
-// Start 注册入库钩子并启动匹配/发送协程。
+// Start 注册入库钩子并启动匹配/发送/自动 AI 协程。
 func (e *AlertEngine) Start(ctx context.Context) {
 	e.Reload()
 	e.store.SetOnInsert(e.onInsert)
 	go e.loop(ctx)
 	go e.sender(ctx)
+	go e.autoAIWorker(ctx)
+}
+
+func (e *AlertEngine) autoAIWorker(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case a := <-e.aiJobs:
+			if _, err := AnalyzeAlert(ctx, e.store, a); err != nil {
+				log.Printf("告警 AI 分析失败: %v", err)
+			}
+		}
+	}
 }
 
 func (e *AlertEngine) onInsert(entries []Entry) {
@@ -251,10 +311,53 @@ func (e *AlertEngine) onInsert(entries []Entry) {
 
 func (e *AlertEngine) Reload() {
 	if rules, err := e.store.Rules(); err == nil {
+		active := make(map[int64]bool, len(rules))
+		for _, r := range rules {
+			if r.Enabled {
+				active[r.ID] = true
+			}
+		}
 		e.mu.Lock()
 		e.rules = rules
 		e.rulesAt = time.Now()
+		// 清理已被删除或禁用的规则残留待发批次
+		for k, b := range e.pending {
+			if !active[b.rule.ID] {
+				delete(e.pending, k)
+			}
+		}
 		e.mu.Unlock()
+	}
+}
+
+// pruneLastNotifyLocked 定期清理超过最大冷却期或超容量的指纹记录，防止 OOM。
+func (e *AlertEngine) pruneLastNotifyLocked(nowMs int64) {
+	maxCD := int64(3600 * 1000)
+	for _, r := range e.rules {
+		if cd := int64(r.Cooldown) * 1000; cd > maxCD {
+			maxCD = cd
+		}
+	}
+	if len(e.lastNotify) > maxLastNotifyItems/2 {
+		for k, ts := range e.lastNotify {
+			if nowMs-ts > maxCD {
+				delete(e.lastNotify, k)
+			}
+		}
+	}
+	if len(e.lastNotify) > maxLastNotifyItems {
+		type kv struct {
+			k  string
+			ts int64
+		}
+		all := make([]kv, 0, len(e.lastNotify))
+		for k, ts := range e.lastNotify {
+			all = append(all, kv{k, ts})
+		}
+		sort.Slice(all, func(i, j int) bool { return all[i].ts < all[j].ts })
+		for i := 0; i < len(all)-maxLastNotifyItems*3/4; i++ {
+			delete(e.lastNotify, all[i].k)
+		}
 	}
 }
 
@@ -285,20 +388,27 @@ func (e *AlertEngine) loop(ctx context.Context) {
 	}
 }
 
-// matchRule 判断一条日志是否命中规则：
-// 设备通配符 + 级别上限 + 关键词（空格分词=全部包含）+ 排除词（任一包含即排除）。
-func matchRule(r Rule, e Entry) bool {
-	if !r.Enabled {
+// matchRuleCore 判断日志是否命中规则条件（ignoreEnabled=true 用于测试未启用规则）。
+func matchRuleCore(r Rule, e Entry, ignoreEnabled bool) bool {
+	if !ignoreEnabled && !r.Enabled {
 		return false
 	}
 	if e.Severity > r.SevMax {
 		return false
 	}
 	if r.Host != "" {
-		okHost, _ := path.Match(strings.ToLower(r.Host), strings.ToLower(e.Host))
+		pat := strings.ToLower(r.Host)
+		okHost, errH := path.Match(pat, strings.ToLower(e.Host))
+		if errH != nil {
+			okHost = strings.EqualFold(r.Host, e.Host)
+		}
 		okIP := false
 		if e.IP != "" {
-			okIP, _ = path.Match(strings.ToLower(r.Host), strings.ToLower(e.IP))
+			var errI error
+			okIP, errI = path.Match(pat, strings.ToLower(e.IP))
+			if errI != nil {
+				okIP = strings.EqualFold(r.Host, e.IP)
+			}
 		}
 		if !okHost && !okIP {
 			return false
@@ -320,6 +430,12 @@ func matchRule(r Rule, e Entry) bool {
 		}
 	}
 	return true
+}
+
+// matchRule 判断一条日志是否命中规则：
+// 设备通配符 + 级别上限 + 关键词（空格分词=全部包含）+ 排除词（任一包含即排除）。
+func matchRule(r Rule, e Entry) bool {
+	return matchRuleCore(r, e, false)
 }
 
 // entryFingerprint 相同命中判定：同一规则 + 同一设备/IP/程序 + 相同日志内容（压缩空白）。
@@ -356,6 +472,9 @@ func (e *AlertEngine) handleEntry(ent Entry) {
 		}
 		b := e.pending[fp]
 		if b == nil {
+			if len(e.pending) >= maxPendingBatches {
+				continue // 待发批次已达上限，防止告警风暴导致 OOM
+			}
 			merge := r.MergeSec
 			if merge <= 0 {
 				merge = 60
@@ -391,6 +510,7 @@ func (e *AlertEngine) flushDue() {
 			e.lastNotify[b.key] = now.UnixMilli()
 		}
 	}
+	e.pruneLastNotifyLocked(now.UnixMilli())
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].firstMs < jobs[j].firstMs })
 	e.mu.Unlock()
 	for _, job := range jobs {
@@ -446,24 +566,35 @@ func (e *AlertEngine) processJob(ctx context.Context, job pushJob) {
 		log.Printf("推送失败（规则 %s，通道 %s）：%v", job.rule.Name, job.rule.Channel, err)
 		alertMsg += "\n通知失败：" + err.Error()
 	}
+	e.store.writeMu.Lock()
 	res, _ := e.store.db.Exec(`INSERT INTO alerts(rule_id,ts,name,count,message,ok) VALUES(?,?,?,?,?,?)`,
 		job.rule.ID, sentAt, job.rule.Name, job.count, alertMsg, boolInt(err == nil))
 	_, _ = e.store.db.Exec(`UPDATE rules SET last_fire=?, last_count=?, fired=fired+1 WHERE id=?`,
 		sentAt, job.count, job.rule.ID)
-	if cfg.AIAutoAlert && aiConfigured(cfg) && res != nil {
+	e.store.writeMu.Unlock()
+	if cfg.AIAutoAlert && aiOn(cfg) && aiConfigured(cfg) && res != nil {
 		if aid, err2 := res.LastInsertId(); err2 == nil && aid > 0 {
-			a := Alert{ID: aid, RuleID: job.rule.ID, TS: sentAt, Name: job.rule.Name, Count: int64(job.count), Message: alertMsg, OK: err == nil}
-			go func() {
-				if _, err := AnalyzeAlert(e.store, a); err != nil {
-					log.Printf("告警 AI 分析失败: %v", err)
+			// 自动 AI 告警分析限流（最小间隔 60 秒 + 有界队列），防止告警风暴导致费用失控
+			e.mu.Lock()
+			allowAI := time.Since(time.UnixMilli(e.lastAutoAI)) >= autoAICooldown
+			if allowAI {
+				e.lastAutoAI = sentAt
+			}
+			e.mu.Unlock()
+			if allowAI {
+				a := Alert{ID: aid, RuleID: job.rule.ID, TS: sentAt, Name: job.rule.Name, Count: int64(job.count), Message: alertMsg, OK: err == nil}
+				select {
+				case e.aiJobs <- a:
+				default:
+					log.Printf("告警自动 AI 分析队列已满，跳过告警 #%d", aid)
 				}
-			}()
+			}
 		}
 	}
 }
 
 // TestRule 发送一条测试通知：优先取最近 24 小时内最新命中日志作为样例，否则使用测试样例。
-// 不影响合并队列与冷却状态。
+// 不影响合并队列与冷却状态；测试时忽略 Enabled 开关，方便用户在启用前先试发。
 func (e *AlertEngine) TestRule(r Rule) (int64, string, error) {
 	cfg := getCfg()
 	if r.Channel == "" {
@@ -489,14 +620,14 @@ func (e *AlertEngine) TestRule(r Rule) (int64, string, error) {
 			en.TS = time.UnixMilli(ts)
 			en.Facility = fac
 			en.Severity = sev
-			if matchRule(r, en) {
+			if matchRuleCore(r, en, true) {
 				if count == 0 {
 					sample = en
 				}
 				count++
 			}
 		}
-		rows.Close()
+		_ = rows.Close()
 	}
 	msg := buildPushMessage(e.store, r, sample, int(count), sample.TSMs, sample.TSMs)
 	if err := sendPushNotification(cfg, r.Channel, r.Target, msg); err != nil {
@@ -505,9 +636,25 @@ func (e *AlertEngine) TestRule(r Rule) (int64, string, error) {
 	return count, sample.Msg, nil
 }
 
+func sanitizeMailAddr(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, "\r\n") {
+		return "", fmt.Errorf("邮件地址不合法")
+	}
+	addr, err := mail.ParseAddress(raw)
+	if err != nil || strings.ContainsAny(addr.Address, "\r\n") {
+		return "", fmt.Errorf("邮件地址格式错误")
+	}
+	return addr.Address, nil
+}
+
 func sendMail(cfg Config, to, subject, body string) error {
 	if cfg.SMTPHost == "" || to == "" {
 		return fmt.Errorf("未配置 SMTP 或收件人")
+	}
+	cleanTo, err := sanitizeMailAddr(to)
+	if err != nil {
+		return fmt.Errorf("收件人%w", err)
 	}
 	port := cfg.SMTPPort
 	if port == 0 {
@@ -520,17 +667,21 @@ func sendMail(cfg Config, to, subject, body string) error {
 	if from == "" {
 		from = "fnlogs@localhost"
 	}
+	cleanFrom, err := sanitizeMailAddr(from)
+	if err != nil {
+		return fmt.Errorf("发件人%w", err)
+	}
 	var auth smtp.Auth
 	if cfg.SMTPUser != "" {
 		auth = smtp.PlainAuth("", cfg.SMTPUser, cfg.SMTPPass, cfg.SMTPHost)
 	}
-	msg := []byte("To: " + to + "\r\nFrom: " + from + "\r\nSubject: " + mimeHeader(subject) +
+	msg := []byte("To: " + cleanTo + "\r\nFrom: " + cleanFrom + "\r\nSubject: " + mimeHeader(subject) +
 		"\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + body + "\r\n")
 	addr := net.JoinHostPort(cfg.SMTPHost, fmt.Sprint(port))
 	if port == 465 {
-		return smtpSendTLS(addr, cfg.SMTPHost, auth, from, []string{to}, msg)
+		return smtpSendTLS(addr, cfg.SMTPHost, auth, cleanFrom, []string{cleanTo}, msg)
 	}
-	return smtp.SendMail(addr, auth, from, []string{to}, msg)
+	return smtpSendPlainOrSTARTTLS(addr, cfg.SMTPHost, auth, cleanFrom, []string{cleanTo}, msg)
 }
 
 func mimeHeader(s string) string {

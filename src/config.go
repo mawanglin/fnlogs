@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +13,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.7.8"
+const appVersion = "1.7.8-cob.1"
 
 // Config 持久化在 TRIM_PKGETC/config.json，修改后立即生效（监听端口会热重建）。
 type Config struct {
@@ -93,12 +95,13 @@ type Config struct {
 }
 
 var (
-	cfgMu   sync.RWMutex
-	curCfg  Config
-	cfgFile string
-	etcDir  string
-	varDir  string
-	destDir string
+	cfgMu     sync.RWMutex
+	cfgSaveMu sync.Mutex
+	curCfg    Config
+	cfgFile   string
+	etcDir    string
+	varDir    string
+	destDir   string
 )
 
 func defaultCfg() Config {
@@ -167,20 +170,116 @@ func authorizedPaths() []string {
 	return out
 }
 
-// pathAllowed 判断路径是否落在授权目录内（按目录边界判断，不做前缀字符串匹配，
-// 避免 /vol1/share 放行 /vol1/share-other）。
+// resolveSymlinksBestEffort 解析路径中的软链；如果目标尚不存在，
+// 则向上回溯直到找到已存在的祖先目录解析软链后再拼回剩余子路径，防止通过软链穿越授权目录。
+func resolveSymlinksBestEffort(target string) string {
+	cleaned := filepath.Clean(target)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	if real, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(real)
+	}
+	// 逐级向上找已存在的父目录
+	cur := cleaned
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{real}, tail...)
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
+}
+
+func isWithinDir(target, root string) bool {
+	t := resolveSymlinksBestEffort(target)
+	r := resolveSymlinksBestEffort(root)
+	return t == r || strings.HasPrefix(t, r+string(os.PathSeparator))
+}
+
+// pathAllowed 判断路径是否落在授权目录内（先解析软链再按目录边界判断，
+// 避免 /vol1/share 放行 /vol1/share-other 或软链穿越到外部目录）。
 func pathAllowed(target string) bool {
 	roots := authorizedPaths()
 	if len(roots) == 0 {
 		return true // 未启用授权机制时不额外限制，交给文件系统权限
 	}
-	t := filepath.Clean(target)
+	t := resolveSymlinksBestEffort(target)
 	for _, r := range roots {
-		if t == r || strings.HasPrefix(t, r+string(os.PathSeparator)) {
+		rr := resolveSymlinksBestEffort(r)
+		if t == rr || strings.HasPrefix(t, rr+string(os.PathSeparator)) {
 			return true
 		}
 	}
 	return false
+}
+
+// validateArchiveDir 校验归档目录：禁止指向应用内部敏感目录（etcDir / varDir 根）及含 URI 特殊字符的路径；
+// 若运行在飞牛授权目录沙箱内，自定义目录必须落在授权目录或默认归档目录内。
+func validateArchiveDir(dir string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return nil
+	}
+	if strings.ContainsAny(dir, "?#\x00") {
+		return fmt.Errorf("归档目录包含非法字符")
+	}
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("归档目录必须是绝对路径")
+	}
+	real := resolveSymlinksBestEffort(dir)
+	defaultArch := resolveSymlinksBestEffort(filepath.Join(varDir, "archive"))
+	if real == defaultArch || strings.HasPrefix(real, defaultArch+string(os.PathSeparator)) {
+		return nil
+	}
+	if etcDir != "" && isWithinDir(real, etcDir) {
+		return fmt.Errorf("归档目录不能指向应用配置目录")
+	}
+	if varDir != "" {
+		realVar := resolveSymlinksBestEffort(varDir)
+		if real == realVar {
+			return fmt.Errorf("归档目录不能直接指向应用数据根目录，请指定子目录")
+		}
+	}
+	if !pathAllowed(real) {
+		return fmt.Errorf("归档目录不在授权目录范围内")
+	}
+	return nil
+}
+
+// validateFnSyslogPath 校验飞牛系统日志库路径：禁止 SQLite URI 参数注入字符与读取应用自身配置/数据目录；
+// 非默认系统路径在启用授权目录机制时须位于授权目录内。
+func validateFnSyslogPath(p string) error {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return nil
+	}
+	if strings.ContainsAny(p, "?#\x00") {
+		return fmt.Errorf("系统日志库路径包含非法字符")
+	}
+	if !filepath.IsAbs(p) {
+		return fmt.Errorf("系统日志库路径必须是绝对路径")
+	}
+	real := resolveSymlinksBestEffort(p)
+	if real == resolveSymlinksBestEffort(defaultFnSyslogPath) {
+		return nil
+	}
+	if etcDir != "" && isWithinDir(real, etcDir) {
+		return fmt.Errorf("系统日志库路径不能指向应用配置目录")
+	}
+	if varDir != "" && isWithinDir(real, varDir) {
+		return fmt.Errorf("系统日志库路径不能指向应用数据目录")
+	}
+	if !pathAllowed(real) {
+		return fmt.Errorf("系统日志库路径不在授权目录范围内")
+	}
+	return nil
 }
 
 // staticPrefix 取通配路径里第一段通配符之前的目录部分
@@ -223,9 +322,9 @@ func webDirectOn(cfg Config) bool {
 }
 
 func newToken() string {
-	b := make([]byte, 12)
+	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
-		return "fnlogs"
+		panic("crypto/rand.Read failed: " + err.Error())
 	}
 	return hex.EncodeToString(b)
 }
@@ -262,7 +361,7 @@ func applyDirectAuthBootstrap(cfg *Config) {
 func newWebPass() string {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
-		return "fnlogs-" + hex.EncodeToString([]byte(time.Now().Format("150405")))
+		panic("crypto/rand.Read failed: " + err.Error())
 	}
 	return hex.EncodeToString(b)
 }
@@ -299,14 +398,24 @@ func resolvePaths() {
 		destDir = "."
 	}
 	cfgFile = filepath.Join(etcDir, "config.json")
-	_ = os.MkdirAll(etcDir, 0o755)
-	_ = os.MkdirAll(varDir, 0o755)
+	_ = os.MkdirAll(etcDir, 0o750)
+	_ = os.MkdirAll(varDir, 0o750)
 }
 
 func loadCfg() {
 	cfg := defaultCfg()
+	corrupted := false
 	if b, err := os.ReadFile(cfgFile); err == nil {
-		_ = json.Unmarshal(b, &cfg)
+		if err2 := json.Unmarshal(b, &cfg); err2 != nil {
+			corrupted = true
+			bak := cfgFile + ".corrupt." + time.Now().Format("20060102-150405")
+			if werr := os.WriteFile(bak, b, 0o600); werr == nil {
+				log.Printf("警告：配置文件 %s 解析失败（%v），已备份到 %s 并使用默认配置", cfgFile, err2, bak)
+			} else {
+				log.Printf("警告：配置文件 %s 解析失败（%v），且备份失败（%v），暂不覆盖原文件", cfgFile, err2, werr)
+			}
+			cfg = defaultCfg()
+		}
 	}
 	// 密钥类字段在磁盘上是 enc:v1: 密文；兼容旧明文并在保存时自动加密
 	decryptCfgSecrets(&cfg)
@@ -348,7 +457,11 @@ func loadCfg() {
 	cfgMu.Lock()
 	curCfg = cfg
 	cfgMu.Unlock()
-	saveCfg()
+	if !corrupted {
+		if err := saveCfg(); err != nil {
+			log.Printf("保存初始化配置失败: %v", err)
+		}
+	}
 }
 
 func getCfg() Config {
@@ -383,19 +496,10 @@ func setCfg(c Config) error {
 		c.ReportHour = 8
 	}
 	c.PushMinIntervalSec = clampPushInterval(c.PushMinIntervalSec)
-	// 去重、去非法端口
-	seen := map[int]bool{c.SyslogPort: true}
-	ports := make([]int, 0, len(c.ExtraPorts))
-	for _, p := range c.ExtraPorts {
-		if p > 0 && p < 65536 && !seen[p] {
-			seen[p] = true
-			ports = append(ports, p)
-		}
-	}
-	c.ExtraPorts = ports
 	if c.TailPaths == nil {
 		c.TailPaths = []string{}
 	}
+	c.ArchiveDir = strings.TrimSpace(c.ArchiveDir)
 	c.FnSyslogPath = strings.TrimSpace(c.FnSyslogPath)
 	if c.ReportDevices == nil {
 		c.ReportDevices = []string{}
@@ -420,18 +524,55 @@ func setCfg(c Config) error {
 }
 
 func saveCfg() error {
+	cfgSaveMu.Lock()
+	defer cfgSaveMu.Unlock()
+
 	cfgMu.RLock()
-	// 敏感项加密后再落盘（内存中的 curCfg 保持明文供程序使用）
-	b, err := json.MarshalIndent(encryptCfgSecrets(curCfg), "", "  ")
+	snapshot := curCfg
 	cfgMu.RUnlock()
+
+	// 敏感项加密后再落盘（内存中的 curCfg 保持明文供程序使用），加密失败绝不回退明文
+	encCfg, err := encryptCfgSecrets(snapshot)
+	if err != nil {
+		return fmt.Errorf("加密配置敏感字段失败: %w", err)
+	}
+	b, err := json.MarshalIndent(encCfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := cfgFile + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	dir := filepath.Dir(cfgFile)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
-	return os.Rename(tmp, cfgFile)
+	f, err := os.CreateTemp(dir, "config.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, cfgFile); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func dbPath() string { return filepath.Join(varDir, "logs.db") }

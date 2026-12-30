@@ -41,7 +41,7 @@ samples = {
         (3, 'wifi', 'channel utilization 87%, consider moving to 5GHz'),
     ],
     'AP-Office': [
-        (5, 'hostapd', 'wlan0: STA 98:ee:94:ea:02:38 associated'),
+        (5, 'hostapd', 'wlan0: STA 02:00:00:00:02:38 associated'),
         (6, 'wifi', 'beacon interval adjusted to 100ms'),
         (4, 'wifi', 'radar detected on channel 52, switching to 36'),
     ],

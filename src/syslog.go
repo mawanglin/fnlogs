@@ -131,21 +131,39 @@ func parse5424(b string, now time.Time) (ts time.Time, host, app, msg string, ok
 	return ts, host, app, msg, true
 }
 
-// skipStructuredData 返回结构化数据结束后的偏移（[id k="v"][id2 ...] 形式）。
+// skipStructuredData 返回结构化数据结束后的偏移（[id k="v"][id2 k="a\]b"] 形式）。
 func skipStructuredData(s string) int {
-	depth := 0
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '[':
-			depth++
-		case ']':
-			depth--
-			if depth == 0 {
-				return i + 1
+	i := 0
+	for i < len(s) && s[i] == '[' {
+		i++ // skip '['
+		inQuote := false
+		closed := false
+		for i < len(s) {
+			ch := s[i]
+			if inQuote {
+				if ch == '\\' && i+1 < len(s) {
+					i += 2
+					continue
+				}
+				if ch == '"' {
+					inQuote = false
+				}
+			} else {
+				if ch == '"' {
+					inQuote = true
+				} else if ch == ']' {
+					i++
+					closed = true
+					break
+				}
 			}
+			i++
+		}
+		if !closed {
+			return len(s)
 		}
 	}
-	return len(s)
+	return i
 }
 
 func parse3164(s string, now time.Time) (ts time.Time, host, app, msg string, ok bool) {
@@ -214,14 +232,23 @@ func parseTimestamp(s string, now time.Time) time.Time {
 	if s == "-" || s == "" {
 		return now
 	}
-	layouts := []string{
+	tzLayouts := []string{
 		time.RFC3339Nano,
 		time.RFC3339,
 		"2006-01-02T15:04:05.999999Z07:00",
-		"2006-01-02 15:04:05",
 	}
-	for _, l := range layouts {
+	for _, l := range tzLayouts {
 		if t, err := time.Parse(l, s); err == nil {
+			return t
+		}
+	}
+	// 无时区后缀的时间戳按本机时区解析，与 HTTP 写入保持一致
+	loc := now.Location()
+	if loc == nil {
+		loc = time.Local
+	}
+	for _, l := range []string{"2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
+		if t, err := time.ParseInLocation(l, s, loc); err == nil {
 			return t
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,14 @@ import (
 	"time"
 )
 
+const (
+	maxTCPConns       = 256
+	maxSyslogLineSize = 256 * 1024
+	tcpIdleTimeout    = 5 * time.Minute
+	maxDNSCacheSize   = 4096
+	maxDNSConcurrency = 16
+)
+
 // Ingestor 管理所有采集通道：syslog UDP / syslog TCP / HTTP 写入 / 日志文件 tail。
 // 配置变更时整体重建监听，失败不会影响其它通道。
 type Ingestor struct {
@@ -25,15 +34,47 @@ type Ingestor struct {
 	hub   *Hub
 	dns   *dnsCache
 
-	mu      sync.Mutex
-	closers []io.Closer
-	status  map[string]string
+	mu       sync.Mutex
+	closers  []io.Closer
+	conns    map[net.Conn]struct{}
+	tcpSem   chan struct{}
+	status   map[string]string
 	stopTail chan struct{}
 	tailWG   sync.WaitGroup
 }
 
 func NewIngestor(s *Store, h *Hub) *Ingestor {
-	return &Ingestor{store: s, hub: h, dns: newDNSCache(), status: map[string]string{}}
+	return &Ingestor{
+		store:  s,
+		hub:    h,
+		dns:    newDNSCache(),
+		conns:  map[net.Conn]struct{}{},
+		tcpSem: make(chan struct{}, maxTCPConns),
+		status: map[string]string{},
+	}
+}
+
+func (in *Ingestor) stopAllLocked() {
+	for _, c := range in.closers {
+		_ = c.Close()
+	}
+	in.closers = nil
+	for c := range in.conns {
+		_ = c.Close()
+	}
+	in.status = map[string]string{}
+	if in.stopTail != nil {
+		close(in.stopTail)
+		in.tailWG.Wait()
+		in.stopTail = nil
+	}
+}
+
+// Close 停止所有采集监听、关闭活跃 TCP 连接并等待 tail 协程退出。
+func (in *Ingestor) Close() {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.stopAllLocked()
 }
 
 // Apply 按配置重建所有监听。
@@ -41,16 +82,7 @@ func (in *Ingestor) Apply(cfg Config) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 
-	for _, c := range in.closers {
-		_ = c.Close()
-	}
-	in.closers = nil
-	in.status = map[string]string{}
-	if in.stopTail != nil {
-		close(in.stopTail)
-		in.tailWG.Wait()
-		in.stopTail = nil
-	}
+	in.stopAllLocked()
 
 	ports := []int{}
 	if cfg.SyslogPort > 0 {
@@ -142,7 +174,15 @@ func (in *Ingestor) startTCP(port int, ipv6 bool) {
 			if err != nil {
 				return
 			}
-			go in.handleTCPConn(c)
+			select {
+			case in.tcpSem <- struct{}{}:
+				go func(conn net.Conn) {
+					defer func() { <-in.tcpSem }()
+					in.handleTCPConn(conn)
+				}(c)
+			default:
+				_ = c.Close()
+			}
 		}
 	}()
 }
@@ -191,77 +231,129 @@ func (in *Ingestor) emit(e Entry, ip, proto string) {
 }
 
 func (in *Ingestor) handleTCPConn(c net.Conn) {
-	defer c.Close()
+	in.mu.Lock()
+	in.conns[c] = struct{}{}
+	in.mu.Unlock()
+	defer func() {
+		in.mu.Lock()
+		delete(in.conns, c)
+		in.mu.Unlock()
+		_ = c.Close()
+	}()
 	ip := ""
 	if ap, ok := c.RemoteAddr().(*net.TCPAddr); ok && ap != nil {
 		ip = ap.IP.String()
 	}
+	_ = c.SetReadDeadline(time.Now().Add(tcpIdleTimeout))
 	r := bufio.NewReaderSize(c, 64*1024)
 	emit := func(b []byte) {
+		_ = c.SetReadDeadline(time.Now().Add(tcpIdleTimeout))
 		in.emit(ParseSyslog(b, time.Now()), ip, "tcp")
 	}
 	_ = readSyslogStream(r, emit)
 }
 
-// readSyslogStream 兼容两种 TCP 分帧：
-//   - RFC 6587 octet-counting：`<长度> <报文>`
-//   - 非透明分帧（换行）：`<报文>\n`
-//
-// 首个字节是数字时按 octet-counting 解析（与 rsyslog 的自动探测一致）。
-func readSyslogStream(r *bufio.Reader, emit func([]byte)) error {
-	head, err := r.Peek(1)
-	if err != nil {
-		return err
-	}
-	if head[0] >= '1' && head[0] <= '9' {
-		for {
-			prefix, err := r.Peek(11)
-			if err != nil && len(prefix) == 0 {
-				return err
-			}
-			sp := bytes.IndexByte(prefix, ' ')
-			if sp <= 0 || sp > 10 {
-				// 不是长度前缀，退化成按行读
-				line, err := r.ReadBytes('\n')
-				if len(line) > 0 {
-					emit(bytes.TrimRight(line, "\r\n"))
-				}
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			n, convErr := strconv.Atoi(string(prefix[:sp]))
-			if convErr != nil || n <= 0 || n > 1<<20 {
-				line, err := r.ReadBytes('\n')
-				if len(line) > 0 {
-					emit(bytes.TrimRight(line, "\r\n"))
-				}
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			if _, err := r.Discard(sp + 1); err != nil {
-				return err
-			}
-			msg := make([]byte, n)
-			if _, err := io.ReadFull(r, msg); err != nil {
-				return err
-			}
-			emit(bytes.TrimRight(msg, "\n\r"))
-		}
-	}
+// readBoundedLine 读取一行（以 '\n' 结束），最多保留 maxLen 字节，超长行丢弃尾部直到换行，避免 OOM。
+// 返回：内容（含或不含 '\n'）、是否读到完整换行、消耗的原始字节数、错误。
+func readBoundedLine(r *bufio.Reader, maxLen int) ([]byte, bool, int64, error) {
+	var out []byte
+	var consumed int64
 	for {
-		line, err := r.ReadBytes('\n')
-		if len(line) > 0 {
-			trimmed := bytes.TrimRight(line, "\r\n")
-			if len(trimmed) > 0 {
-				emit(trimmed)
+		frag, err := r.ReadSlice('\n')
+		consumed += int64(len(frag))
+		if len(out) < maxLen {
+			remain := maxLen - len(out)
+			if len(frag) <= remain {
+				out = append(out, frag...)
+			} else {
+				out = append(out, frag[:remain]...)
 			}
 		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err == nil {
+			return out, true, consumed, nil
+		}
+		return out, false, consumed, err
+	}
+}
+
+// readSyslogStream 兼容两种 TCP 分帧：
+//   - RFC 6587 octet-counting：`<长度> <报文>`（逐字节读长度前缀，避免短报文被 Peek(11) 卡死）
+//   - 非透明分帧（换行）：`<报文>\n`（带单行 256KB 上限防 OOM）
+func readSyslogStream(r *bufio.Reader, emit func([]byte)) error {
+	for {
+		first, err := r.ReadByte()
 		if err != nil {
 			return err
+		}
+		if first >= '1' && first <= '9' {
+			// 尝试按 octet-counting 读长度前缀（最多 7 位数字 + 空格）
+			lenBuf := make([]byte, 0, 8)
+			lenBuf = append(lenBuf, first)
+			isOctet := false
+			for len(lenBuf) <= 7 {
+				b, rerr := r.ReadByte()
+				if rerr != nil {
+					if trimmed := bytes.TrimRight(lenBuf, "\r\n"); len(trimmed) > 0 {
+						emit(trimmed)
+					}
+					return rerr
+				}
+				if b == ' ' {
+					isOctet = true
+					break
+				}
+				if b == '\n' {
+					if trimmed := bytes.TrimRight(lenBuf, "\r\n"); len(trimmed) > 0 {
+						emit(trimmed)
+					}
+					isOctet = false
+					lenBuf = nil
+					break
+				}
+				lenBuf = append(lenBuf, b)
+				if b < '0' || b > '9' {
+					break
+				}
+			}
+			if lenBuf == nil {
+				continue
+			}
+			if isOctet {
+				n, convErr := strconv.Atoi(string(lenBuf))
+				if convErr == nil && n > 0 && n <= maxSyslogLineSize {
+					msg := make([]byte, n)
+					if _, rerr := io.ReadFull(r, msg); rerr != nil {
+						return rerr
+					}
+					emit(bytes.TrimRight(msg, "\n\r"))
+					continue
+				}
+				lenBuf = append(lenBuf, ' ')
+			}
+			// 不是合法 octet-counting，把已读前缀拼上剩余行按换行处理
+			rest, _, _, lerr := readBoundedLine(r, maxSyslogLineSize-len(lenBuf))
+			line := append(lenBuf, rest...)
+			if trimmed := bytes.TrimRight(line, "\r\n"); len(trimmed) > 0 {
+				emit(trimmed)
+			}
+			if lerr != nil {
+				return lerr
+			}
+			continue
+		}
+		if first == '\n' || first == '\r' {
+			continue
+		}
+		_ = r.UnreadByte()
+		line, _, _, lerr := readBoundedLine(r, maxSyslogLineSize)
+		if trimmed := bytes.TrimRight(line, "\r\n"); len(trimmed) > 0 {
+			emit(trimmed)
+		}
+		if lerr != nil {
+			return lerr
 		}
 	}
 }
@@ -288,7 +380,7 @@ func (in *Ingestor) HandleHTTPIngest(w http.ResponseWriter, r *http.Request) {
 		if token == "" {
 			token = r.URL.Query().Get("token")
 		}
-		if token != cfg.IngestToken {
+		if subtle.ConstantTimeCompare([]byte(token), []byte(cfg.IngestToken)) != 1 {
 			http.Error(w, "token 无效", http.StatusUnauthorized)
 			return
 		}
@@ -436,18 +528,19 @@ func atoiDef(s string, def int) int {
 
 // ---------- 文件 tail ----------
 
+type tailCursor struct {
+	inode  string
+	offset int64
+}
+
 func (in *Ingestor) tailLoop(cfg Config, stop chan struct{}) {
 	defer in.tailWG.Done()
-	offsets := map[string]int64{}
+	cursors := map[string]tailCursor{}
 	warned := map[string]bool{}
 	for _, p := range cfg.TailPaths {
 		if !pathAllowed(staticPrefix(p)) {
 			log.Printf("文件监视：%s 不在授权目录内，已跳过（请在应用设置里授权目录）", p)
 			warned[p] = true
-			continue
-		}
-		if v, ok := in.loadOffset(p); ok {
-			offsets[p] = v
 		}
 	}
 	tick := time.NewTicker(2 * time.Second)
@@ -466,7 +559,7 @@ func (in *Ingestor) tailLoop(cfg Config, stop chan struct{}) {
 					if !pathAllowed(f) {
 						continue
 					}
-					in.tailFile(f, &offsets, cfg)
+					in.tailFile(f, cursors, cfg)
 				}
 			}
 		}
@@ -488,14 +581,23 @@ func expandGlob(pattern string) []string {
 	return matched
 }
 
-func (in *Ingestor) tailFile(path string, offsets *map[string]int64, cfg Config) {
+func (in *Ingestor) tailFile(path string, cursors map[string]tailCursor, cfg Config) {
 	fi, err := os.Stat(path)
 	if err != nil || fi.IsDir() {
 		return
 	}
-	off := (*offsets)[path]
-	if fi.Size() < off {
-		off = 0 // 文件被截断/轮转
+	// 首次见到该具体文件路径时再按真实路径查 DB 偏移，解决通配符/目录监控重启后偏移量失效问题
+	cur, ok := cursors[path]
+	if !ok {
+		if savedInode, savedOff, found := in.loadOffset(path); found {
+			cur = tailCursor{inode: savedInode, offset: savedOff}
+		}
+		cursors[path] = cur
+	}
+	fid := fileIdentity(fi)
+	off := cur.offset
+	if (cur.inode != "" && fid != "" && cur.inode != fid) || fi.Size() < off {
+		off = 0 // 文件被替换（inode 变化）或截断/轮转
 	}
 	if fi.Size() == off {
 		return
@@ -511,21 +613,21 @@ func (in *Ingestor) tailFile(path string, offsets *map[string]int64, cfg Config)
 	r := bufio.NewReaderSize(f, 256*1024)
 	consumed := off
 	for {
-		line, err := r.ReadBytes('\n')
-		if len(line) > 0 && err == nil {
+		line, hasNL, rawLen, rerr := readBoundedLine(r, maxSyslogLineSize)
+		if hasNL && rerr == nil {
 			// 文件可能是 GBK 编码（Windows / 国产设备导出），统一转成 UTF-8 再入库
 			if trimmed := decodeText(bytes.TrimRight(line, "\r\n")); trimmed != "" {
 				in.emitFileLine(trimmed, path, cfg)
 			}
-			consumed += int64(len(line))
-		} else if err != nil {
-			// 文件末尾没有换行：不推进偏移，等写完再读
+			consumed += rawLen
+		} else {
+			// 文件末尾没有换行或读错：不推进偏移，等写完再读
 			break
 		}
 	}
-	if consumed != off {
-		(*offsets)[path] = consumed
-		in.saveOffset(path, consumed)
+	if consumed != off || cur.inode != fid {
+		cursors[path] = tailCursor{inode: fid, offset: consumed}
+		in.saveOffset(path, fid, consumed)
 	}
 }
 
@@ -548,15 +650,18 @@ func (in *Ingestor) emitFileLine(line, path string, cfg Config) {
 	in.emit(e, "", "file")
 }
 
-func (in *Ingestor) loadOffset(path string) (int64, bool) {
+func (in *Ingestor) loadOffset(path string) (string, int64, bool) {
+	var inode string
 	var off int64
-	err := in.store.db.QueryRow(`SELECT offset FROM tail_state WHERE path=?`, path).Scan(&off)
-	return off, err == nil
+	err := in.store.db.QueryRow(`SELECT inode, offset FROM tail_state WHERE path=?`, path).Scan(&inode, &off)
+	return inode, off, err == nil
 }
 
-func (in *Ingestor) saveOffset(path string, off int64) {
+func (in *Ingestor) saveOffset(path, inode string, off int64) {
+	in.store.writeMu.Lock()
 	_, err := in.store.db.Exec(`INSERT INTO tail_state(path,inode,offset) VALUES(?,?,?)
-		ON CONFLICT(path) DO UPDATE SET offset=excluded.offset`, path, "", off)
+		ON CONFLICT(path) DO UPDATE SET inode=excluded.inode, offset=excluded.offset`, path, inode, off)
+	in.store.writeMu.Unlock()
 	if err != nil {
 		log.Printf("保存 tail 偏移失败: %v", err)
 	}
@@ -568,6 +673,7 @@ type dnsCache struct {
 	mu   sync.Mutex
 	m    map[string]dnsEntry
 	busy map[string]bool
+	sem  chan struct{}
 }
 
 type dnsEntry struct {
@@ -576,12 +682,17 @@ type dnsEntry struct {
 }
 
 func newDNSCache() *dnsCache {
-	return &dnsCache{m: map[string]dnsEntry{}, busy: map[string]bool{}}
+	return &dnsCache{
+		m:    map[string]dnsEntry{},
+		busy: map[string]bool{},
+		sem:  make(chan struct{}, maxDNSConcurrency),
+	}
 }
 
 func (d *dnsCache) lookup(ip string) string {
+	now := time.Now()
 	d.mu.Lock()
-	if e, ok := d.m[ip]; ok && time.Now().Before(e.exp) {
+	if e, ok := d.m[ip]; ok && now.Before(e.exp) {
 		d.mu.Unlock()
 		return e.name
 	}
@@ -589,10 +700,17 @@ func (d *dnsCache) lookup(ip string) string {
 		d.mu.Unlock()
 		return ""
 	}
-	d.busy[ip] = true
+	select {
+	case d.sem <- struct{}{}:
+		d.busy[ip] = true
+	default:
+		d.mu.Unlock()
+		return ""
+	}
 	d.mu.Unlock()
 
 	go func() {
+		defer func() { <-d.sem }()
 		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 		defer cancel()
 		names, err := net.DefaultResolver.LookupAddr(ctx, ip)
@@ -601,6 +719,25 @@ func (d *dnsCache) lookup(ip string) string {
 			name = strings.TrimSuffix(names[0], ".")
 		}
 		d.mu.Lock()
+		if len(d.m) >= maxDNSCacheSize {
+			cutoff := time.Now()
+			for k, v := range d.m {
+				if !cutoff.Before(v.exp) {
+					delete(d.m, k)
+				}
+			}
+			if len(d.m) >= maxDNSCacheSize {
+				// 仍满时淘汰一批旧项，防止随机 IP 泛洪 OOM
+				n := 0
+				for k := range d.m {
+					delete(d.m, k)
+					n++
+					if n >= maxDNSCacheSize/4 {
+						break
+					}
+				}
+			}
+		}
 		d.m[ip] = dnsEntry{name: name, exp: time.Now().Add(10 * time.Minute)}
 		delete(d.busy, ip)
 		d.mu.Unlock()
@@ -609,15 +746,24 @@ func (d *dnsCache) lookup(ip string) string {
 }
 
 func clientIP(r *http.Request) string {
-	if v := r.Header.Get("X-Forwarded-For"); v != "" {
-		if i := strings.IndexByte(v, ','); i > 0 {
-			return strings.TrimSpace(v[:i])
-		}
-		return strings.TrimSpace(v)
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	// 仅在来自统一网关 Unix Socket 或本机回环反代时才采信 X-Forwarded-For，防止直连伪造来源 IP
+	trustedProxy := viaGatewayConn(r)
+	if !trustedProxy {
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			trustedProxy = true
+		}
+	}
+	if trustedProxy {
+		if v := r.Header.Get("X-Forwarded-For"); v != "" {
+			if i := strings.IndexByte(v, ','); i > 0 {
+				return strings.TrimSpace(v[:i])
+			}
+			return strings.TrimSpace(v)
+		}
 	}
 	return host
 }

@@ -9,10 +9,18 @@ mkdir -p "$ETC" "$VAR" 2>/dev/null
 PORT="${wizard_port:-5514}"
 RET="${wizard_ret:-30}"
 case "$PORT" in ''|*[!0-9]*) PORT=5514 ;; esac
+if [ "$PORT" -lt 1024 ] || [ "$PORT" -gt 65535 ]; then PORT=5514; fi
 case "$RET" in ''|*[!0-9]*) RET=30 ;; esac
+if [ "$RET" -lt 1 ]; then RET=30; fi
+
+chown fnlogs:fnlogs "$ETC" "$VAR" 2>/dev/null || true
+chmod 750 "$ETC" "$VAR" 2>/dev/null || true
 
 if [ ! -f "$ETC/config.json" ]; then
+  umask 077
   printf '{\n  "syslog_port": %s,\n  "retention_days": %s\n}\n' "$PORT" "$RET" > "$ETC/config.json" 2>/dev/null
+  chown fnlogs:fnlogs "$ETC/config.json" 2>/dev/null || true
+  chmod 600 "$ETC/config.json" 2>/dev/null || true
 fi
 
 # 向导收集的直连访问账密：写入临时引导文件（0600），应用首次启动时加密写入 config.json 并删除

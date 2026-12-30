@@ -17,8 +17,8 @@ SRC="${SRC:-$HOME/fnl-src/src}"
 OUT="${OUT:-$HOME/fnl-src/bin}"
 mkdir -p "$OUT"
 
-echo "=== go vet ==="
-(cd "$SRC" && go vet ./... 2>&1 | head -30 || true)
+echo "=== go vet & go test ==="
+(cd "$SRC" && go vet ./... && go test ./...)
 
 GB=""
 if [ -x "$HOME/go/bin/garble" ]; then

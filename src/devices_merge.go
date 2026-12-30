@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"net"
@@ -9,6 +11,7 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -26,17 +29,28 @@ import (
 
 const macProbeInterval = 90 * time.Second
 
-// startDeviceWorker 周期性采集 MAC 并做归并
+// startDeviceWorker 周期性采集 MAC 并做归并（挂载到 Store 的 bgWG，停机时安全等待退出）
 func (s *Store) startDeviceWorker(stop <-chan struct{}) {
+	s.bgWG.Add(1)
 	go func() {
+		defer s.bgWG.Done()
 		// 启动先跑一轮，之后按间隔
 		t := time.NewTicker(macProbeInterval)
 		defer t.Stop()
 		for {
+			select {
+			case <-stop:
+				return
+			case <-s.stopCh:
+				return
+			default:
+			}
 			neigh := s.refreshMACs()
 			s.consolidateDevices(neigh)
 			select {
 			case <-stop:
+				return
+			case <-s.stopCh:
 				return
 			case <-t.C:
 			}
@@ -44,7 +58,7 @@ func (s *Store) startDeviceWorker(stop <-chan struct{}) {
 	}()
 }
 
-// refreshMACs 从内核邻居表读取「IP → MAC」，并给还没有 MAC 的活跃设备发一次 ARP 探测。
+// refreshMACs 从内核邻居表读取「IP → MAC」，并给还没有 MAC 的活跃设备发一次并发限流 ARP 探测。
 func (s *Store) refreshMACs() map[string]string {
 	neigh := readNeighbors()
 
@@ -56,17 +70,29 @@ func (s *Store) refreshMACs() map[string]string {
 		for rows.Next() {
 			var ip string
 			if err := rows.Scan(&ip); err == nil && isPrivateIP(ip) {
-				todo = append(todo, ip)
+				if _, ok := neigh[ip]; !ok {
+					todo = append(todo, ip)
+				}
 			}
 		}
-		rows.Close()
-		for _, ip := range todo {
-			if _, ok := neigh[ip]; ok {
-				continue
+		_ = rows.Err()
+		_ = rows.Close()
+		if len(todo) > 0 {
+			sem := make(chan struct{}, 8)
+			var wg sync.WaitGroup
+			for _, ip := range todo {
+				ip := ip
+				sem <- struct{}{}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer func() { <-sem }()
+					probeARP(ip)
+				}()
 			}
-			probeARP(ip)
+			wg.Wait()
+			neigh = readNeighbors()
 		}
-		neigh = readNeighbors()
 	}
 
 	for ip, mac := range neigh {
@@ -76,8 +102,10 @@ func (s *Store) refreshMACs() map[string]string {
 		// 只给「还没有 MAC」的记录补上；已有不同 MAC 的行绝不覆盖：
 		// 同一 IP 可能被 DHCP 分给了另一台设备，覆盖会破坏旧设备（别名/备注）的身份，
 		// 导致它换 IP 后无法按 MAC 归并回来。
+		s.writeMu.Lock()
 		_, _ = s.db.Exec(`UPDATE devices SET mac=? WHERE ip=? AND mac=''`, mac, ip)
 		_, _ = s.db.Exec(`UPDATE device_ips SET mac=? WHERE ip=? AND mac=''`, mac, ip)
+		s.writeMu.Unlock()
 	}
 	return neigh
 }
@@ -110,7 +138,7 @@ func readNeighbors() map[string]string {
 	return out
 }
 
-// probeARP 发一个 UDP 包触发 ARP（比 ICMP 更安静，也不需要 IMCP 权限）
+// probeARP 发一个 UDP 包触发 ARP（比 ICMP 更安静，也不需要 ICMP 权限）
 func probeARP(ip string) {
 	conn, err := net.DialTimeout("udp", net.JoinHostPort(ip, "9"), 300*time.Millisecond)
 	if err != nil {
@@ -118,18 +146,10 @@ func probeARP(ip string) {
 	}
 	_, _ = conn.Write([]byte{0})
 	_ = conn.Close()
-	// TCP 连接失败也会触发 ARP；再补一次 ping 覆盖不回 ARP 的设备
-	if cmd := exec.Command("ping", "-c", "1", "-W", "1", ip); cmd != nil {
-		done := make(chan struct{}, 1)
-		if err := cmd.Start(); err == nil {
-			go func() { _ = cmd.Wait(); done <- struct{}{} }()
-			select {
-			case <-done:
-			case <-time.After(1500 * time.Millisecond):
-				_ = cmd.Process.Kill()
-			}
-		}
-	}
+	// 使用 CommandContext 带超时执行并自动回收子进程，避免僵尸进程泄漏
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "ping", "-c", "1", "-W", "1", ip).Run()
 }
 
 // gatewayMAC 返回默认网关的 MAC。同一台设备可能用不同主机名上报
@@ -301,11 +321,12 @@ func (s *Store) consolidateDevices(neigh map[string]string) {
 		if a.last > b.last {
 			a, b = b, a
 		}
-		gap := a.first - b.last
+		// 此时 a 为旧记录（a.last <= b.last），b 为新记录；要求两段活跃区间完全不相交且间隔足够长
+		gap := b.first - a.last
 		_, aAlive := neigh[a.ip]
 		_, bAlive := neigh[b.ip]
 		if gap > int64(cfg.MergeWindowMin)*60*1000 && !(aAlive && bAlive) {
-			s.rebindDevice(b, a)
+			s.rebindDevice(a, b)
 		}
 	}
 }
@@ -323,6 +344,12 @@ func (s *Store) mergeDevices(group []devRow) {
 	sort.Slice(group, func(i, j int) bool { return group[i].last > group[j].last })
 	keep := group[0]
 	first, last, total := keep.first, keep.last, keep.n
+	s.writeMu.Lock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		s.writeMu.Unlock()
+		return
+	}
 	for _, r := range group[1:] {
 		if r.first < first {
 			first = r.first
@@ -341,16 +368,23 @@ func (s *Store) mergeDevices(group []devRow) {
 			keep.icon = r.icon
 		}
 		keep.muted = keep.muted || r.muted
-		s.recordIPHistory(r.host, r.ip, r.mac, r.first, r.last, r.n)
+		recordIPHistoryTx(tx, r.host, r.ip, r.mac, r.first, r.last, r.n)
 		if r.host != keep.host {
 			// 记住「旧主机名 → 规范主机名」，后续日志写入时直接改写
-			_, _ = s.db.Exec(`INSERT INTO host_canon(host,canon) VALUES(?,?)
+			_, _ = tx.Exec(`INSERT INTO host_canon(host,canon) VALUES(?,?)
 				ON CONFLICT(host) DO UPDATE SET canon=excluded.canon`, r.host, keep.host)
 		}
-		_, _ = s.db.Exec(`DELETE FROM devices WHERE host=? AND ip=?`, r.host, r.ip)
+		_, _ = tx.Exec(`DELETE FROM devices WHERE host=? AND ip=?`, r.host, r.ip)
 	}
-	_, _ = s.db.Exec(`UPDATE devices SET first_ts=?, last_ts=?, n=?, alias=?, note=?, muted=?, icon=? WHERE host=? AND ip=?`,
+	_, _ = tx.Exec(`UPDATE devices SET first_ts=?, last_ts=?, n=?, alias=?, note=?, muted=?, icon=? WHERE host=? AND ip=?`,
 		first, last, total, keep.alias, keep.note, boolInt(keep.muted), keep.icon, keep.host, keep.ip)
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
+		s.writeMu.Unlock()
+		return
+	}
+	s.writeMu.Unlock()
+	s.RefreshMuted()
 	log.Printf("设备归并：%s 的 %d 条同名记录合并为 %s（合计 %d 条）", keep.host, len(group), keep.ip, total)
 }
 
@@ -378,11 +412,38 @@ func (s *Store) rebindDevice(oldRow, newRow devRow) {
 		icon = oldRow.icon
 	}
 	muted := newRow.muted || oldRow.muted
-	s.recordIPHistory(oldRow.host, oldRow.ip, oldRow.mac, oldRow.first, oldRow.last, oldRow.n)
-	_, _ = s.db.Exec(`UPDATE devices SET first_ts=?, last_ts=?, n=?, alias=?, note=?, muted=?, icon=? WHERE host=? AND ip=?`,
+	s.writeMu.Lock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		s.writeMu.Unlock()
+		return
+	}
+	recordIPHistoryTx(tx, oldRow.host, oldRow.ip, oldRow.mac, oldRow.first, oldRow.last, oldRow.n)
+	_, _ = tx.Exec(`UPDATE devices SET first_ts=?, last_ts=?, n=?, alias=?, note=?, muted=?, icon=? WHERE host=? AND ip=?`,
 		first, last, total, alias, note, boolInt(muted), icon, newRow.host, newRow.ip)
-	_, _ = s.db.Exec(`DELETE FROM devices WHERE host=? AND ip=?`, oldRow.host, oldRow.ip)
+	_, _ = tx.Exec(`DELETE FROM devices WHERE host=? AND ip=?`, oldRow.host, oldRow.ip)
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
+		s.writeMu.Unlock()
+		return
+	}
+	s.writeMu.Unlock()
+	s.RefreshMuted()
 	log.Printf("设备换 IP：%s 从 %s 归并到 %s（合计 %d 条）", oldRow.host, oldRow.ip, newRow.ip, total)
+}
+
+// recordIPHistoryTx 在事务内记录设备用过的 IP
+func recordIPHistoryTx(tx *sql.Tx, host, ip, mac string, first, last, n int64) {
+	if host == "" || ip == "" {
+		return
+	}
+	_, _ = tx.Exec(`INSERT INTO device_ips(host,ip,mac,first_ts,last_ts,n) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(host,ip) DO UPDATE SET
+			mac=CASE WHEN excluded.mac<>'' THEN excluded.mac ELSE device_ips.mac END,
+			first_ts=CASE WHEN device_ips.first_ts=0 THEN excluded.first_ts ELSE MIN(device_ips.first_ts, excluded.first_ts) END,
+			last_ts=MAX(device_ips.last_ts, excluded.last_ts),
+			n=device_ips.n+excluded.n`,
+		host, ip, mac, first, last, n)
 }
 
 // recordIPHistory 记录设备用过的 IP

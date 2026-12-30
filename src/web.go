@@ -56,6 +56,16 @@ func readAsset(name string) ([]byte, error) {
 	return webFS.ReadFile("web/" + name)
 }
 
+func setSecurityHeaders(w http.ResponseWriter, isHTML bool) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if isHTML {
+		// 不设置 X-Frame-Options: DENY，因飞牛桌面通过 iframe 嵌入应用页面
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'")
+	}
+}
+
 func handleStatic(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if name == "" || name == "." || strings.HasSuffix(r.URL.Path, "/") {
@@ -75,6 +85,7 @@ func handleStatic(w http.ResponseWriter, r *http.Request) {
 		name, ext = "index.html", ".html"
 	}
 
+	setSecurityHeaders(w, name == "index.html")
 	if et := assetETag[name]; et != "" {
 		w.Header().Set("ETag", et)
 		if r.Header.Get("If-None-Match") == et {

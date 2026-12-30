@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -70,6 +71,10 @@ func (y *FnSyslogSyncer) Status(cfg Config) FnSyslogStatus {
 		Imported:    y.store.metaInt("fn_syslog_total"),
 		LastRun:     y.store.metaInt("fn_syslog_last_run"),
 	}
+	if err := validateFnSyslogPath(cfg.FnSyslogPath); err != nil {
+		st.LastError = err.Error()
+		return st
+	}
 	if fi, err := os.Stat(path); err == nil && !fi.IsDir() {
 		st.Exists = true
 		if f, err := os.Open(path); err == nil {
@@ -90,7 +95,12 @@ func (y *FnSyslogSyncer) SyncOnce(cfg Config) (int, error) {
 	}
 	defer y.mu.Unlock()
 
-	path := fnSyslogPath(cfg)
+	if err := validateFnSyslogPath(cfg.FnSyslogPath); err != nil {
+		y.record(0, err)
+		return 0, err
+	}
+
+	path := resolveSymlinksBestEffort(fnSyslogPath(cfg))
 	fi, err := os.Stat(path)
 	if err != nil {
 		err = fmt.Errorf("找不到飞牛系统日志库 %s（仅飞牛系统上可用，或在设置中填正确路径）", path)
@@ -103,7 +113,8 @@ func (y *FnSyslogSyncer) SyncOnce(cfg Config) (int, error) {
 		return 0, err
 	}
 
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(4000)")
+	u := &url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(4000)"}
+	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		err = fmt.Errorf("打开系统日志库失败：%w", err)
 		y.record(0, err)
@@ -148,6 +159,7 @@ func (y *FnSyslogSyncer) SyncOnce(cfg Config) (int, error) {
 			return imported, err
 		}
 		n, batchMaxID, added := 0, lastID, 0
+		queueFull := false
 		for rows.Next() {
 			var id int64
 			var serviceID, eventID, param string
@@ -160,22 +172,30 @@ func (y *FnSyslogSyncer) SyncOnce(cfg Config) (int, error) {
 			}
 			_ = category
 			e := fnSyslogEntry(serviceID, uid, unameN, logtime, level, eventID, param)
-			if y.store.Add(e) {
-				added++
+			if !y.store.Add(e) {
+				// 写入队列满时不推进游标，留待下一轮继续补采
+				queueFull = true
+				break
 			}
+			added++
 			batchMaxID = id
 			n++
 		}
+		rerr := rows.Err()
 		rows.Close()
-		if n == 0 {
-			break
+		if rerr != nil {
+			err = fmt.Errorf("遍历系统日志失败：%w", rerr)
+			y.record(imported, err)
+			return imported, err
 		}
-		imported += added
-		total += int64(added)
-		lastID = batchMaxID
-		y.store.setMetaInt("fn_syslog_last_id", lastID)
-		y.store.setMetaInt("fn_syslog_total", total)
-		if n < fnSyslogBatch {
+		if added > 0 {
+			imported += added
+			total += int64(added)
+			lastID = batchMaxID
+			y.store.setMetaInt("fn_syslog_last_id", lastID)
+			y.store.setMetaInt("fn_syslog_total", total)
+		}
+		if queueFull || n < fnSyslogBatch {
 			break
 		}
 	}

@@ -1,4 +1,4 @@
-import base64, json, sys, urllib.request
+import base64, json, sys, urllib.parse, urllib.request
 
 B = 'http://127.0.0.1:18660'
 AUTH = 'Basic ' + base64.b64encode(b'admin:x').decode()

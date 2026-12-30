@@ -24,12 +24,12 @@
 #
 # 说明：默认用 logger 注入 syslog（零依赖）。若机器上没有 logger，
 # 可改用 HTTP 直投模式（需要 fnlogs 的地址与 token）：
-#   MODE=http FNLOGS_URL=http://192.168.1.202:8622 FNLOGS_TOKEN=xxxx sh router-log-forward.sh
+#   MODE=http FNLOGS_URL=http://192.168.1.10:8622 FNLOGS_TOKEN=xxxx sh router-log-forward.sh
 
 set -u
 
 MODE="${MODE:-syslog}"
-FNLOGS_URL="${FNLOGS_URL:-http://192.168.1.202:8622}"
+FNLOGS_URL="${FNLOGS_URL:-http://192.168.1.10:8622}"
 FNLOGS_TOKEN="${FNLOGS_TOKEN:-}"
 HOSTTAG="${HOSTTAG:-$(cat /proc/sys/kernel/hostname 2>/dev/null || echo router)}"
 
@@ -89,6 +89,11 @@ post_syslog() { # $1=来源文件 $2=内容
   fi
 }
 
+url_safe() {
+  # 只保留安全 URL 字符，避免特殊字符截断 query 参数
+  printf '%s' "$1" | tr -cd 'A-Za-z0-9._-'
+}
+
 post_http() { # $1=来源文件 $2=内容
   sev=6
   case "$(prio_for "$1")" in
@@ -96,16 +101,33 @@ post_http() { # $1=来源文件 $2=内容
     *err*)  sev=3 ;;
     *notice*) sev=5 ;;
   esac
+  safe_host="$(url_safe "$HOSTTAG")"
+  safe_app="$(url_safe "$(basename "$1")")"
+  url="$FNLOGS_URL/api/ingest?host=$safe_host&app=$safe_app&severity=$sev"
   if command -v curl >/dev/null 2>&1; then
-    printf '%s' "$2" | curl -s -m 5 -X POST \
-      "$FNLOGS_URL/api/ingest?token=$FNLOGS_TOKEN&host=$HOSTTAG&app=$(basename "$1")&severity=$sev" \
-      --data-binary @- >/dev/null
+    # Token 通过 stdin config 传给 Header，避免出现在进程表和 URL 中
+    {
+      [ -n "$FNLOGS_TOKEN" ] && printf 'header = "X-Ingest-Token: %s"\n' "$FNLOGS_TOKEN"
+    } | {
+      cfg_tmp="$(mktemp /tmp/fnlogs-curl.XXXXXX 2>/dev/null || echo /tmp/fnlogs-curl.$$)"
+      chmod 600 "$cfg_tmp" 2>/dev/null || true
+      cat > "$cfg_tmp"
+      printf '%s' "$2" | curl -s -m 5 -K "$cfg_tmp" -X POST \
+        -H 'Content-Type: text/plain; charset=utf-8' \
+        "$url" --data-binary @- >/dev/null 2>&1
+      rm -f "$cfg_tmp"
+    }
   else
-    # busybox wget 兜底
-    printf '%s' "$2" | wget -q -O /dev/null \
-      --header='Content-Type: text/plain' \
-      --post-data="$(cat)" \
-      "$FNLOGS_URL/api/ingest?token=$FNLOGS_TOKEN&host=$HOSTTAG&app=$(basename "$1")&severity=$sev" 2>/dev/null
+    # busybox wget 兜底：写入 0600 临时文件再 POST，避免日志内容进命令行参数
+    body_tmp="$(mktemp /tmp/fnlogs-body.XXXXXX 2>/dev/null || echo /tmp/fnlogs-body.$$)"
+    chmod 600 "$body_tmp" 2>/dev/null || true
+    printf '%s' "$2" > "$body_tmp"
+    wget -q -O /dev/null \
+      --header="X-Ingest-Token: $FNLOGS_TOKEN" \
+      --header='Content-Type: text/plain; charset=utf-8' \
+      --post-file="$body_tmp" \
+      "$url" 2>/dev/null
+    rm -f "$body_tmp"
   fi
 }
 
@@ -113,21 +135,34 @@ send() {
   if [ "$MODE" = "http" ]; then post_http "$1" "$2"; else post_syslog "$1" "$2"; fi
 }
 
+CHILD_PIDS=""
+cleanup() {
+  for p in $CHILD_PIDS; do
+    kill "$p" 2>/dev/null || true
+  done
+}
+trap cleanup INT TERM EXIT
+
 echo "补全转发启动：模式=$MODE 主机=$HOSTTAG"
-for f in $FILES; do
-  echo "  监视 $f  →  $(prio_for "$f")"
+printf '%s\n' "$FILES" | while IFS= read -r f; do
+  [ -n "$f" ] && echo "  监视 $f  →  $(prio_for "$f")"
 done
 
 # 每个文件一个 tail -F（能自动跟住轮转），-n 0 表示只发新增，不重放历史
+OLD_IFS="$IFS"
+IFS='
+'
 for f in $FILES; do
+  [ -n "$f" ] || continue
   (
     tail -F -n 0 "$f" 2>/dev/null | while IFS= read -r line; do
       [ -n "$line" ] || continue
-      # tail 在多文件模式下会打印 "==> file <==" 的头部，这里不会出现（单文件），保险起见跳过
       case "$line" in "==> "*) continue ;; esac
       send "$f" "$line"
     done
   ) &
+  CHILD_PIDS="$CHILD_PIDS $!"
 done
+IFS="$OLD_IFS"
 
 wait
