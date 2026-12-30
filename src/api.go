@@ -220,10 +220,11 @@ func (a *App) withAuth(next http.Handler) http.Handler {
 			}
 		} else {
 			// 统一网关 Unix Socket 通道：fail-closed 校验飞牛网关注入的身份头
-			if !isHealthPath(r.URL.Path) && !isIngestPath(r.URL.Path) {
+			// 放行 /app/fnlogs → /app/fnlogs/ 入口重定向与 /healthz；兼容只注入 X-Trim-Isadmin=true 的网关场景
+			if !isHealthPath(r.URL.Path) && !isIngestPath(r.URL.Path) && r.URL.Path != gwPrefix {
 				uid := strings.TrimSpace(r.Header.Get("X-Trim-Userid"))
 				isAdmin := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Trim-Isadmin")), "true")
-				if uid == "" {
+				if uid == "" && !isAdmin {
 					if isAPIPath(r.URL.Path) {
 						fail(w, http.StatusUnauthorized, "未获取到网关登录身份，请通过飞牛桌面重新打开应用")
 					} else {

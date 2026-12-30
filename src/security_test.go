@@ -121,30 +121,40 @@ func TestGatewayAuthFailClosedAndCSRF(t *testing.T) {
 		t.Fatalf("expected 403 for non-admin GET /api/rules, got %d", rec2.Code)
 	}
 
-	// 3) 管理员跨站 Origin 写请求 -> 403 CSRF
+	// 3) 跨站简单表单请求（无 X-Requested-With，且跨站 Origin）-> 403 CSRF
 	req3 := withGateway(httptest.NewRequest(http.MethodPost, "/api/config/token", nil))
 	req3.Host = "nas.local:8622"
 	req3.Header.Set("X-Trim-Userid", "u1000")
 	req3.Header.Set("X-Trim-Isadmin", "true")
 	req3.Header.Set("Origin", "https://evil.example")
-	req3.Header.Set("X-Requested-With", "fnlogs")
 	rec3 := httptest.NewRecorder()
 	h.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for cross-origin CSRF, got %d", rec3.Code)
+		t.Fatalf("expected 403 for cross-origin simple CSRF, got %d", rec3.Code)
 	}
 
-	// 4) 管理员同源 + X-Requested-With -> 200
+	// 3b) 沙箱 iframe Origin: null -> 403 CSRF
+	req3b := withGateway(httptest.NewRequest(http.MethodPost, "/api/config/token", nil))
+	req3b.Host = "localhost"
+	req3b.Header.Set("X-Trim-Isadmin", "true")
+	req3b.Header.Set("Origin", "null")
+	req3b.Header.Set("X-Requested-With", "fnlogs")
+	rec3b := httptest.NewRecorder()
+	h.ServeHTTP(rec3b, req3b)
+	if rec3b.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Origin: null, got %d", rec3b.Code)
+	}
+
+	// 4) 飞牛网关 / FN Connect 反代重写 Host 为 localhost，带 X-Requested-With: fnlogs 且 X-Trim-Isadmin=true -> 200
 	req4 := withGateway(httptest.NewRequest(http.MethodPost, "/api/config/token", nil))
-	req4.Host = "nas.local:8622"
-	req4.Header.Set("X-Trim-Userid", "u1000")
+	req4.Host = "localhost"
 	req4.Header.Set("X-Trim-Isadmin", "true")
-	req4.Header.Set("Origin", "http://nas.local:8622")
+	req4.Header.Set("Origin", "https://demo.fnos.net")
 	req4.Header.Set("X-Requested-With", "fnlogs")
 	rec4 := httptest.NewRecorder()
 	h.ServeHTTP(rec4, req4)
 	if rec4.Code != http.StatusOK {
-		t.Fatalf("expected 200 for valid admin same-origin request, got %d: %s", rec4.Code, rec4.Body.String())
+		t.Fatalf("expected 200 for fnOS gateway/FN Connect admin request, got %d: %s", rec4.Code, rec4.Body.String())
 	}
 }
 

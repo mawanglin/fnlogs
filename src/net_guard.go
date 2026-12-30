@@ -217,29 +217,65 @@ func (l *authRateLimiter) recordSuccess(ip string) {
 
 // ---------- CSRF 校验 ----------
 
-func hostMatchesRequest(rawURL, reqHost string) bool {
+func hostMatchesCandidate(rawURL, candidate string) bool {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return false
+	}
+	if i := strings.IndexByte(candidate, ','); i > 0 {
+		candidate = strings.TrimSpace(candidate[:i])
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
 		return false
 	}
-	return strings.EqualFold(u.Host, reqHost)
+	if strings.EqualFold(u.Host, candidate) {
+		return true
+	}
+	// 反代/网关剥离端口时，回退比较主机名
+	candHost := candidate
+	if h, _, err := net.SplitHostPort(candidate); err == nil {
+		candHost = h
+	}
+	return strings.EqualFold(u.Hostname(), candHost)
 }
 
-// checkCSRF 防御跨站请求伪造：
-// 1. 若携带 Origin 或 Referer，其主机必须与当前请求 Host 同源；
-// 2. 写请求必须携带自定义头 X-Requested-With 或 application/json（浏览器跨站简单请求无法伪造）。
-func checkCSRF(r *http.Request) bool {
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		if origin == "null" || !hostMatchesRequest(origin, r.Host) {
-			return false
-		}
-	} else if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
-		if !hostMatchesRequest(ref, r.Host) {
-			return false
+func hostMatchesAny(rawURL string, candidates ...string) bool {
+	for _, c := range candidates {
+		if hostMatchesCandidate(rawURL, c) {
+			return true
 		}
 	}
-	if strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" {
+	return false
+}
+
+// checkCSRF 防御跨站请求伪造，同时兼容飞牛统一网关 / FN Connect / 反代重写 Host 的场景：
+// 1. 始终拦截 Origin: null（沙箱 iframe 跨站攻击）；
+// 2. 前端自带自定义头 X-Requested-With: fnlogs（在未放开 CORS 时浏览器跨站简单请求无法伪造），
+//    在经网关反代（r.Host 可能被重写为 localhost/内网地址）时直接放行；直连且非网关时仍校对 Origin；
+// 3. 未带 X-Requested-With 时（如 CLI 传 application/json），要求无跨站 Origin/Referer 且 Content-Type 为 JSON。
+func checkCSRF(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	ref := strings.TrimSpace(r.Header.Get("Referer"))
+	if strings.EqualFold(origin, "null") {
+		return false
+	}
+
+	hasCustomHdr := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Requested-With")), "fnlogs")
+	if hasCustomHdr {
+		// 飞牛统一网关 / FN Connect 下反代可能将 r.Host 改为 localhost 或内网 IP，
+		// 只要未开启 CORS，浏览器无法跨站附带自定义头 X-Requested-With: fnlogs。
 		return true
+	}
+
+	if origin != "" {
+		if !hostMatchesAny(origin, r.Host, r.Header.Get("X-Forwarded-Host"), r.Header.Get("X-Original-Host")) {
+			return false
+		}
+	} else if ref != "" {
+		if !hostMatchesAny(ref, r.Host, r.Header.Get("X-Forwarded-Host"), r.Header.Get("X-Original-Host")) {
+			return false
+		}
 	}
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	return strings.HasPrefix(ct, "application/json")

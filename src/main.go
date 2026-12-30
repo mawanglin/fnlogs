@@ -120,7 +120,9 @@ func main() {
 		if err != nil {
 			log.Printf("监听 unix socket 失败: %v", err)
 		} else {
-			_ = os.Chmod(*socket, 0o660)
+			// fnlogs 以包用户（fnlogs:fnlogs）运行，飞牛网关 nginx worker 通常非 root 且不在 fnlogs 组，
+			// socket 需允许网关进程连接；访问控制由应用级白名单鉴权（X-Trim-Isadmin）+ allUsers=false + CSRF 保障。
+			_ = os.Chmod(*socket, 0o666)
 			log.Printf("统一网关 socket %s", *socket)
 			go func() {
 				if err := srv.Serve(unixLn); err != nil && !errors.Is(err, http.ErrServerClosed) {

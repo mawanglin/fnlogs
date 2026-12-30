@@ -99,6 +99,31 @@ function toast(msg, bad) {
   setTimeout(() => el.remove(), 2800);
 }
 
+// 统一剪贴板复制：优先 Clipboard API，在 HTTP 局域网 / 飞牛移动 App WebView 下自动降级 textarea + execCommand
+async function copyText(text) {
+  const str = String(text == null ? '' : text);
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(str);
+      return true;
+    }
+  } catch (e) { /* 降级 */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = str;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, str.length);
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return !!ok;
+  } catch (e) {
+    return false;
+  }
+}
+
 // 弹窗开关：关闭时先播放淡出动画再隐藏，避免「突然消失」
 function showMaskEl(mask) {
   if (!mask) return;
@@ -898,11 +923,11 @@ async function doSearch(reset) {
           const pre = det.querySelector('.log-raw');
           if (pre) pre.textContent = `时间：${new Date(e.ts).toLocaleString('zh-CN')}\n主机：${e.host || '—'}    IP：${e.ip || '—'}\n程序：${e.app || '—'}\n级别：${SEV[e.severity] || e.severity}    设施：${FAC[e.facility] || e.facility}    通道：${e.proto || '—'}\n\n${e.msg || ''}${e.raw ? '\n\n原始报文：\n' + e.raw : ''}`;
           const cp = det.querySelector('[data-act="copy-log"]');
-          if (cp) cp.onclick = ev2 => {
+          if (cp) cp.onclick = async ev2 => {
             ev2.stopPropagation();
             const txt = pre ? pre.textContent : '';
-            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => toast('已复制原始日志')).catch(() => toast('复制失败，请手动选择文本复制', true));
-            else toast('当前环境不支持自动复制，请手动选择复制', true);
+            const ok = await copyText(txt);
+            toast(ok ? '已复制原始日志' : '复制失败，请手动选择文本复制', !ok);
           };
           const ask = det.querySelector('[data-act="ask-log"]');
           if (ask) ask.onclick = ev2 => {
@@ -2116,7 +2141,7 @@ function archiveRowHtml(f) {
       <div class="arch-name">${esc(f.name)}<span class="fmt">· ${esc(f.format || '')}</span></div>
       <div class="arch-acts">
         <button class="btn ghost sm" data-arch-open="${esc(f.name)}" type="button">查看</button>
-        <a class="btn ghost sm" href="api/archive/file?name=${encodeURIComponent(f.name)}" download>下载</a>
+        <button class="btn ghost sm" data-arch-dl="${esc(f.name)}" type="button">下载</button>
         <button class="btn danger sm" data-arch-del="${esc(f.name)}" type="button">删除</button>
       </div>
       <div class="arch-meta">${fmtTime(f.from_ts, true)} → ${fmtTime(f.to_ts, true)} · ${fmtInt(f.rows)} 条 · ${fmtSize(f.size_mb)}</div>
@@ -2171,6 +2196,8 @@ async function onArchiveListClick(ev) {
   const fromAll = !!ev.currentTarget && ev.currentTarget.id === 'allArchList';
   const open = ev.target.closest('[data-arch-open]');
   if (open) { openArchive(open.dataset.archOpen, fromAll); return; }
+  const dl = ev.target.closest('[data-arch-dl]');
+  if (dl) { startDownload('api/archive/file?name=' + encodeURIComponent(dl.dataset.archDl)); return; }
   const btn = ev.target.closest('[data-arch-del]');
   if (!btn) return;
   const name = btn.dataset.archDel;
@@ -2310,7 +2337,10 @@ docker run --log-driver=syslog \\
   cp.className = 'cp';
   cp.textContent = '复制';
   cp.type = 'button';
-  cp.onclick = () => { navigator.clipboard.writeText(code).then(() => toast('已复制'), () => toast('复制失败，请手动选择复制', true)); };
+  cp.onclick = async () => {
+    const ok = await copyText(code);
+    toast(ok ? '已复制' : '复制失败，请手动选择复制', !ok);
+  };
   const t = document.createElement('span');
   t.textContent = code;
   pre.appendChild(cp);
@@ -2465,12 +2495,13 @@ async function uiConfirm(body, okText = '确定', danger = true) {
 /* ---------------- 下载 ---------------- */
 
 // 触发下载：飞牛桌面/App 用 iframe 承载应用，iframe 内 location.href 到
-// attachment 响应会被沙箱拦掉（无 allow-downloads），表现就是"点了没反应"。
-// 用 window.open 在新窗口打开，下载发生在顶层窗口，不受 iframe 沙箱限制。
+// attachment 响应会被沙箱拦掉（无 allow-downloads）。用 window.open 在新窗口触发下载；
+// 注意不要在 features 里写 noopener（按规范传 noopener 时 window.open 恒返回 null，会误触发 location.href 回退）。
 function startDownload(url) {
-  const w = window.open(url, '_blank', 'noopener,noreferrer');
-  if (!w) {
-    // 弹窗被拦（极少见）：退回当前窗口
+  const w = window.open(url, '_blank');
+  if (w) {
+    try { w.opener = null; } catch (e) { /* ignore */ }
+  } else {
     window.location.href = url;
   }
 }
@@ -2920,9 +2951,10 @@ function bindEvents() {
   $$('[data-ai-open]').forEach(b => b.onclick = () => openAIChat({}));
   if ($('#ovGoRules')) $('#ovGoRules').onclick = () => showView('rules');
 
-  // 概览趋势卡片悬停
+  // 概览趋势卡片悬停与手机触摸查看
   const trendCardEl = document.querySelector('.trend-card');
   if (trendCardEl) {
+    trendCardEl.addEventListener('pointerdown', onTrendHover);
     trendCardEl.addEventListener('pointermove', onTrendHover);
     trendCardEl.addEventListener('pointerleave', hideTrendHover);
   }
@@ -3134,13 +3166,18 @@ function bindEvents() {
       setTimeout(() => $('#sQ').focus(), 180);
     }
   });
-  // 外部链接：飞牛桌面 iframe 里 target=_blank 可能被沙箱拦截，统一用 window.open（带 noopener,noreferrer）
+  // 外部链接：飞牛桌面/App iframe 里 target=_blank 可能被沙箱拦截，统一打开并剥离 opener
   document.addEventListener('click', e => {
     const a = e.target.closest('a[data-ext]');
     if (!a) return;
     e.preventDefault();
-    const w = window.open(a.href, '_blank', 'noopener,noreferrer');
-    if (!w) window.location.href = a.href;
+    const w = window.open('', '_blank');
+    if (w) {
+      try { w.opener = null; } catch (err) { /* ignore */ }
+      w.location.href = a.href;
+    } else {
+      window.location.href = a.href;
+    }
   });
 
   // AI 弹窗（静态 DOM 绑定一次）
